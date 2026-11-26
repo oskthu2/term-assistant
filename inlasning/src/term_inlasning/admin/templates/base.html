@@ -10,8 +10,9 @@
 <header class="top">
   <a class="brand" href="/">Kodverksadministration</a>
   <a href="/">Projekt</a>
-  {% if can('redaktör') %}<a href="/import">Ny inläsning</a>{% endif %}
-  {% if can('administratör') %}<a href="/settings">Inställningar</a><a href="/anvandare">Användare och roller</a>{% endif %}
+  {% if can('redaktör') %}<a href="/ny">Nytt projekt</a><a href="/import">Ny inläsning</a>{% endif %}
+  {% if org %}<a href="/organisation" title="Organisationen du arbetar för">{{ org.name }}</a>{% endif %}
+  {% if can('administratör') %}<a href="/settings">Inställningar</a><a href="/organisationer">Organisationer</a><a href="/anvandare">Användare och roller</a>{% endif %}
   <span class="user">FHIR {{ fhir_version() }} · <span class="mono">{{ tx_url() }}</span> ·
     {% if auth_mode == 'demo' and dev_users() %}
     <form method="post" action="/dev/user" class="inline" title="Demoläge (TERM_DEV_USERS) – i drift loggar man in via organisationens IdP">
@@ -22,6 +23,7 @@
     {% elif ident.authenticated %}<span title="{{ ident.email or '' }}">{{ ident.name or user }}</span>
       {% if auth_mode == 'oidc' %}· <a href="/auth/logout">Logga ut</a>{% endif %}
     {% else %}inte inloggad{% if auth_mode == 'oidc' %} · <a href="/auth/login">Logga in</a>{% endif %}{% endif %}
+    {% if ident.org_admin %}<span class="badge" title="Organisationsadministratör i {{ org.name if org else '' }}">org.admin</span>{% endif %}
     {% if ident.authenticated %}<span class="roles" title="Dina roller">{% for r in ROLES if can(r) %} <span class="badge">{{ r }}</span>{% endfor %}</span>{% endif %}
   </span>
 </header>

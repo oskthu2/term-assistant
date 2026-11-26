@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Organisationer{% endblock %}
+{% block content %}
+<h1>Organisationer</h1>
+<p class="muted">Varje användare arbetar för en organisation och varje projekt ägs av en organisation.
+  Registret lagras som FHIR – <code>Organization</code> (med HSA-id eller organisationsnummer enligt HL7
+  Sveriges basprofil) och <code>PractitionerRole</code> för medlemskapen – och kan
+  <a href="/organisationer/bundle.json">hämtas som Bundle</a>. Namnrymder knyts till en organisation i
+  inställningarna (<code>namespaces[].organization</code>); utan angiven ägare hör de till
+  <span class="mono">{{ default_org }}</span>.</p>
+
+<table>
+  <tr><th>Organisation</th><th>Identifierare</th><th>Namnrymder</th><th>Projekt</th><th>Medlemmar</th></tr>
+  {% for row in rows %}{% set o = row.org %}
+  <tr>
+    <td><strong>{{ o.name }}</strong><br><span class="mono small">{{ o.id }}</span>{% if not o.active %} <span class="badge warn">inaktiv</span>{% endif %}
+      {% if o.id == default_org %}<br><span class="muted small">standardorganisation</span>{% endif %}</td>
+    <td class="small">{% if o.hsa_id %}HSA-id <span class="mono">{{ o.hsa_id }}</span><br>{% endif %}
+      {% if o.org_number %}org.nr <span class="mono">{{ o.org_number }}</span>{% endif %}</td>
+    <td class="small mono">{% for n in row.namespaces %}{{ n.base_url }}<br>{% else %}<span class="muted">–</span>{% endfor %}</td>
+    <td>{{ row.projects }}</td>
+    <td class="small">
+      {% for m in row.members %}<span class="mono">{{ m.username }}</span>{% if m.admin %} <span class="badge">administratör</span>{% endif %}<br>{% else %}<span class="muted">inga lokala</span>{% endfor %}
+      <details><summary>Lägg till eller flytta en medlem</summary>
+        <form method="post" action="/organisationer/{{ o.id }}/medlem" class="checks">
+          <input name="username" placeholder="användarnamn" style="width:auto" required>
+          <label><input type="checkbox" name="admin"> organisationsadministratör</label>
+          {% for r in WORK_ROLES %}<label><input type="checkbox" name="r_{{ r }}" {{ 'checked' if r == 'läsare' }}> {{ r }}</label> {% endfor %}
+          <button>Spara</button>
+        </form></details>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Ny organisation</h2>
+<form method="post" action="/organisationer" class="panel">
+  <input type="hidden" name="new" value="1">
+  <label>Namn <input name="name" value="{{ form.get('name', '') }}" required></label>
+  <label>Id (tomt = av namnet) <input name="id" value="{{ form.get('id', '') }}" placeholder="t.ex. region-a"></label>
+  <label>HSA-id <input name="hsa_id" value="{{ form.get('hsa_id', '') }}" placeholder="SE2321000016-…"></label>
+  <label>Organisationsnummer <input name="org_number" value="{{ form.get('org_number', '') }}" placeholder="232100-0016"></label>
+  <label>Första organisationsadministratören (användarnamn) <input name="admin" value="{{ form.get('admin', '') }}"></label>
+  <button>Skapa</button>
+</form>
+
+{% if mapping %}
+<h2>Organisation från inloggningstjänsten</h2>
+<table><tr><th>Grupp</th><th>Organisation</th><th>Roll</th></tr>
+  {% for g, grant in mapping.items() %}<tr><td class="mono">{{ g }}</td><td>{{ grant.organization }}</td>
+    <td>{{ 'organisationsadministratör' if grant.admin else 'användare' }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>Logg</h2>
+<table>
+  <tr><th>Tid</th><th>Av</th><th>Händelse</th><th>Organisation</th><th>Användare</th></tr>
+  {% for e in log %}
+  <tr><td>{{ e['tid'] }}</td><td>{{ e['av'] }}</td><td>{{ e['händelse'] }}</td><td>{{ e.get('organisation', '') }}</td>
+    <td>{{ e.get('användare', '') }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">Inga ändringar.</td></tr>{% endfor %}
+</table>
+{% endblock %}

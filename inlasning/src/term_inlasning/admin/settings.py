@@ -9,6 +9,10 @@
   tillåten informationsklass; ett paket i en högre klass spärras.
 * **Redaktionella regler** – om manuella ändringar ska granskas och om
   releaser kräver fyra ögon (godkännare ≠ den som skapade kandidaten).
+* **Organisationer** – varje användare arbetar för en organisation och varje projekt ägs av
+  en organisation (se ``orgs.py``). Namnrymder hör till en organisation; bara den
+  organisationens projekt får publicera under namnrymden. ``default_organization`` är den
+  organisation som befintliga projekt och namnrymder utan ägare hör till.
 * **Inloggning och roller** – demo (användarval i sidhuvudet), proxy (en
   betrodd inloggningsproxy sätter användarhuvuden) eller OIDC (verktyget
   loggar in mot organisationens IdP). IdP-grupper/approller kopplas till
@@ -39,6 +43,8 @@ class Namespace(BaseModel):
     require_oid: bool = False
     publisher: str | None = None
     package_prefix: str | None = Field(None, description="t.ex. 'se.example.kodverk'")
+    organization: str | None = Field(None, description="Organisationen som äger namnrymden (id); tomt = "
+                                                       "standardorganisationen")
 
     def pattern(self) -> re.Pattern:
         if self.url_pattern:
@@ -93,6 +99,13 @@ class OidcSettings(BaseModel):
                                                      "callback blir <public_url>/auth/callback")
 
 
+class OrganizationGrant(BaseModel):
+    """En IdP-grupp som ger medlemskap i en organisation."""
+
+    organization: str
+    admin: bool = Field(False, description="Gruppen ger rollen organisationsadministratör")
+
+
 class AuthSettings(BaseModel):
     mode: Literal["demo", "proxy", "oidc"] = "demo"
     oidc: OidcSettings | None = None
@@ -101,6 +114,13 @@ class AuthSettings(BaseModel):
                                           "{\"kodverk-granskare\": [\"läsare\", \"granskare\"]}")
     default_roles: list[str] = Field(default_factory=list, description="Roller som alla inloggade får, t.ex. "
                                                                        "[\"läsare\"]")
+    organization_mapping: dict[str, OrganizationGrant] = Field(
+        default_factory=dict, description="IdP-grupp/approll -> organisation, t.ex. {\"region-a-kodverk\": "
+                                          "{\"organization\": \"region-a\"}}. Ett lokalt medlemskap går före.")
+    default_membership: bool = Field(
+        False, description="Inloggade som saknar medlemskap och IdP-grupp arbetar för standardorganisationen (som "
+                           "användare). Passar när bara en organisation använder verktyget; låt vara av när flera "
+                           "organisationer delar det – då kommer den som saknar organisation inte åt något.")
     proxy_user_header: str = "X-Forwarded-User"
     proxy_groups_header: str = "X-Forwarded-Groups"
     trusted_proxies: list[str] = Field(default_factory=lambda: ["127.0.0.1", "::1"],
@@ -128,6 +148,11 @@ class Settings(BaseModel):
     ]
     editorial: Editorial = Editorial()
     auth: AuthSettings = AuthSettings()
+    default_organization: str = Field("standard", description="Organisationen som projekt och namnrymder utan "
+                                                              "angiven ägare hör till")
+    user_identifier_system: str = Field("urn:term-assistant:anvandare",
+                                        description="Identifierarsystem för användarnamn i PractitionerRole, "
+                                                    "t.ex. urn:oid:1.2.752.29.4.19 om användarnamnen är HSA-id")
     release_required_metadata: list[str] = Field(
         default_factory=lambda: ["publisher", "description"],
         description="Metadata som måste finnas innan en releasekandidat skapas (Shareable-profilerna kräver "
@@ -150,6 +175,13 @@ class Settings(BaseModel):
     def classification(self, key: str | None) -> Classification:
         hit = next((c for c in self.classifications if c.key == key), None)
         return hit or next(c for c in self.classifications if c.key == self.default_classification)
+
+    def namespace_owner(self, ns: Namespace) -> str:
+        return ns.organization or self.default_organization
+
+    def namespaces_for(self, organization: str | None) -> list[Namespace]:
+        """Namnrymderna som en organisation äger (och därmed får välja vid inläsning)."""
+        return [n for n in self.namespaces if self.namespace_owner(n) == organization]
 
     def target(self, key: str) -> Target | None:
         return next((t for t in self.targets if t.key == key), None)

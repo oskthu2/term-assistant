@@ -22,13 +22,19 @@ publicerare    publicera godkända releaser till paketkatalog och terminologitj�
 administratör  inställningar och rolltilldelning
 =============  ============================================================================
 
-Rollerna kommer från två håll och slås ihop:
+Systemrollen *administratör* gäller hela verktyget. Därutöver arbetar varje användare för en
+organisation, som organisationsadministratör eller användare, och organisationen kan ge sina
+medlemmar arbetsroller (läsare, redaktör, granskare, publicerare) – se ``orgs.py``.
+
+Rollerna kommer från tre håll och slås ihop:
 
 1. **IdP:n** – grupper eller approller i ``auth.roles_claim`` kopplas till roller i
    ``auth.role_mapping`` (konfiguration som kod; försvinner personen ur gruppen i IdP:n
    försvinner behörigheten vid nästa inloggning).
 2. **Lokalt** – administratörer kan tilldela roller till enskilda personer i verktyget
    (``<arbetsyta>/roller.json``, varje ändring loggas). Gäller direkt.
+3. **Organisationen** – arbetsroller i medlemskapet (PractitionerRole.code), som
+   organisationsadministratören sätter.
 """
 
 from __future__ import annotations
@@ -51,7 +57,7 @@ ROLES = {
     "redaktör": "Läsa in, skapa och ändra projekt, skapa releasekandidater, ta in förslag",
     "granskare": "Godkänna eller avslå ändringsförslag och releasekandidater (fyra ögon gäller)",
     "publicerare": "Publicera godkända releaser",
-    "administratör": "Inställningar och rolltilldelning",
+    "administratör": "Hela verktyget: inställningar, organisationer och rolltilldelning",
 }
 ALL_ROLES = frozenset(ROLES)
 
@@ -72,6 +78,8 @@ class Identity:
     groups: list[str] = field(default_factory=list)
     roles: frozenset[str] = frozenset()
     source: str = "demo"
+    organization: str | None = None      # organisationen personen arbetar för (orgs.py)
+    org_admin: bool = False              # organisationsadministratör i den organisationen
 
     @property
     def authenticated(self) -> bool:
@@ -313,7 +321,7 @@ def identity_from_claims(claims: dict, oidc, auth) -> dict:
     """Det som sparas i sessionen: bara grupper som betyder något i role_mapping (cookien hålls liten)."""
     raw = claim(claims, oidc.roles_claim) or []
     groups = [raw] if isinstance(raw, str) else [str(g) for g in raw]
-    relevant = [g for g in groups if g in auth.role_mapping]
+    relevant = [g for g in groups if g in auth.role_mapping or g in auth.organization_mapping]
     username = claim(claims, oidc.username_claim) or claims.get("email") or claims["sub"]
     return {"username": str(username), "name": claims.get("name"), "email": claims.get("email"),
             "groups": relevant, "sub": claims["sub"]}
@@ -357,6 +365,9 @@ def check_config(auth, production: bool | None = None) -> list[str]:
         if not os.environ.get("TERM_PROXY_SECRET"):
             warnings.append("TERM_PROXY_SECRET saknas – användarhuvudet godtas från betrodda adresser utan "
                             "delad hemlighet.")
+    if auth.mode != "demo" and not auth.organization_mapping and not auth.default_membership:
+        warnings.append("Ingen IdP-grupp ger organisation (auth.organization_mapping) och auth.default_membership "
+                        "är av – bara personer med medlemskap i en organisation kommer åt projekten.")
     if errors:
         raise ConfigError("; ".join(errors))
     return warnings

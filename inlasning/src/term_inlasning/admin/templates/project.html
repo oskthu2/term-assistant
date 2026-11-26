@@ -6,6 +6,7 @@
 <div class="grid">
   <div class="panel">
     <h3>{{ {'valueset': 'Urval', 'conceptmap': 'Mappning', 'supplement': 'Översättning'}.get(tpl.kind, 'Kodverk') }}</h3>
+    <div class="small muted">Ägs av {{ owner.name if owner else (project.organization or settings.default_organization) }}</div>
     {% if tpl.kind == 'supplement' %}
     {% set text_col = (tpl.columns | selectattr('role', 'equalto', ColumnRole.TRANSLATION) | first).source_column %}
     {% set rows = (data.values() | first).rows %}

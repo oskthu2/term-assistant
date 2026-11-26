@@ -785,11 +785,31 @@ def suggest_version(ws: Workspace, project: Project) -> str:
 # -- namnrymd och identifierare -------------------------------------------------------------
 
 
+def foreign_namespace(settings: Settings, url: str, organization: str | None) -> str | None:
+    """Ett fel om URL:en ligger i en namnrymd som en annan organisation äger (canonical URL:er är ägarskap)."""
+    for ns in settings.namespaces:
+        owner = settings.namespace_owner(ns)
+        if owner == organization:
+            continue
+        base = ns.base_url.rstrip("/")
+        if url.rstrip("/") == base or url.startswith(base + "/") or ns.pattern().match(url):
+            return f"{url} ligger i namnrymden '{ns.label}', som ägs av en annan organisation ({owner})."
+    return None
+
+
 def namespace_errors(project: Project, resources: list[dict], settings: Settings) -> list[str]:
-    ns = settings.namespace(project.template.namespace)
-    if ns is None:
-        return [] if settings.allow_custom_namespace else ["Projektet saknar namnrymd."]
+    owner = project.organization or settings.default_organization
     errors = []
+    for r in resources:
+        foreign = foreign_namespace(settings, r.get("url", ""), owner)
+        if foreign:
+            errors.append(f"{r['resourceType']} {r.get('name')}: {foreign}")
+    ns = settings.namespace(project.template.namespace)
+    if ns is not None and settings.namespace_owner(ns) != owner:
+        errors.append(f"Namnrymden '{ns.label}' ägs av en annan organisation ({settings.namespace_owner(ns)}).")
+        return errors
+    if ns is None:
+        return errors if (settings.allow_custom_namespace or errors) else ["Projektet saknar namnrymd."]
     pattern = ns.pattern()
     for r in resources:
         if not pattern.match(r.get("url", "")):
@@ -1012,8 +1032,42 @@ def _proposal_provenance(p, targets: list[dict]) -> dict:
     }
 
 
+def _start_provenance(origin: dict, targets: list[dict], project_id: str) -> dict:
+    """Projektet startades från en beskrivning: Claude är författare (Device), personen som skrev beskrivningen
+    registrerare, och beskrivningen, terminologitjänsten, verktygsanropen och de kontrollerade koderna underlag."""
+    model = origin.get("model") or "okänd modell"
+    entities = [_entity("source", f"Beskrivning: {origin.get('instruction', '')}",
+                        (SHA256, origin.get("instruction_sha256") or ""))]
+    if origin.get("terminology_server"):
+        entities.append(_entity("source", "Terminologitjänst", (URI, origin["terminology_server"])))
+    mcp = origin.get("mcp_server") or {}
+    if str(mcp.get("snomed_edition") or "").startswith("http") and any(
+            v.get("system") == "http://snomed.info/sct" for v in origin.get("verified") or []):
+        entities.append(_entity("source", "SNOMED CT-edition", (URI, mcp["snomed_edition"])))
+    for v in origin.get("verified") or []:
+        entities.append(_entity("source", f"{v.get('system')}|{v.get('version') or '-'} kod {v.get('code')}"
+                                          + (f" ({v['display']})" if v.get("display") else ""), (URI, v.get("system"))))
+    if origin.get("tools"):
+        entities.append(_entity("source", "Verktygsanrop: " + ", ".join(
+            f"{k} ×{n}" if n > 1 else k for k, n in origin["tools"].items())))
+    return {
+        "resourceType": "Provenance", "id": f"start-{project_id}"[:64],
+        "contained": [_device("ai", model, "AI-modell (språkmodell)",
+                              "Anthropic" if model.startswith("claude") else None)],
+        "target": targets or [{"display": "-"}], "occurredDateTime": origin.get("taken_in_at"),
+        "recorded": origin.get("taken_in_at"),
+        "activity": {"coding": [{"system": DATA_OPERATION, "code": "CREATE"}],
+                     "text": "Projektet startades från en beskrivning med AI-stöd"},
+        "agent": [_agent("author", {"reference": "#ai", "display": f"AI: {model}"}),
+                  _agent("enterer", _person(origin.get("taken_in_by")))],
+        "entity": entities,
+    }
+
+
 def _origin_provenance(origin: dict, targets: list[dict], project_id: str) -> dict:
     """Projektet togs in från ett utkast (t.ex. från terminologiassistenten): grundinnehållets ursprung."""
+    if origin.get("kind") == "beskrivning":
+        return _start_provenance(origin, targets, project_id)
     canonical = f"{origin.get('url')}|{origin.get('version') or '-'}"
     if origin.get("ai"):
         tool = origin.get("publisher") or "okänt verktyg"
@@ -1062,12 +1116,25 @@ def provenance_bundle(ws: Workspace, project: Project, rel: Release) -> dict:
         "agent": [_agent("author", _person(author)), _agent("attester", _person(rel.author))],
         "reason": [{"text": rel.notes}] if rel.notes else None,
     }})
+    on_behalf = _owner_reference(ws, project)
     for e in entries:
         e["resource"] = {k: v for k, v in e["resource"].items() if v is not None}
+        for agent in e["resource"].get("agent", []):   # personerna arbetade för projektets organisation
+            if on_behalf and agent.get("who", {}).get("identifier", {}).get("system") == USER_SYSTEM:
+                agent.setdefault("onBehalfOf", on_behalf)
         e["resource"] = {"resourceType": "Provenance", "id": e["resource"]["id"], "text": _narrative(e["resource"])} \
             | e["resource"]
         e["fullUrl"] = f"urn:uuid:{_uuid_for(e['resource']['id'] + rel.version + project.id)}"
     return {"resourceType": "Bundle", "type": "collection", "entry": entries}
+
+
+def _owner_reference(ws: Workspace, project: Project) -> dict | None:
+    """Organisationen som äger projektet, som logisk referens (HSA-id eller organisationsnummer)."""
+    from .orgs import OrgStore
+    settings = Settings.load(ws.root)
+    org = OrgStore(ws.root, settings.user_identifier_system).organization(
+        project.organization or settings.default_organization)
+    return org.reference() if org else None
 
 
 def _uuid_for(text: str) -> str:

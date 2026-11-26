@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Starta från en beskrivning{% endblock %}
+{% block content %}
+<h1>Starta ett projekt från en beskrivning</h1>
+<p class="muted">Beskriv vad som behövs – ett kodverk, ett urval, en mappning eller en översättning – så föreslår
+  Claude innehållet och skapar projektet{% if org %} i {{ org.name }}{% endif %}. Claude tittar först efter
+  sådant som redan finns hos organisationen och på terminologitjänsten och föreslår hellre att ni återanvänder
+  det. Koder ur befintliga kodsystem kontrolleras mot terminologitjänsten innan projektet skapas; det som inte
+  finns kommer inte med och blir en öppen fråga. Projektet granskas och släpps som vanligt, och ursprunget
+  blir Provenance i den första releasen. Har du redan ett kalkylark: <a href="/import">läs in det</a>.</p>
+{% if not api_key %}<div class="errors">ANTHROPIC_API_KEY saknas – Claude kan inte svara. Lägg nyckeln som
+  miljövariabel (Codespaces-hemlighet) och starta om verktyget.</div>{% endif %}
+{% if not namespaces %}<div class="errors">Din organisation har ingen namnrymd. Be verktygets administratör lägga
+  upp en i inställningarna (<code>namespaces[].organization</code>).</div>{% endif %}
+<div class="panel assistant">
+  <div class="checks">
+    <label>Namnrymd <select id="namespace" style="width:auto">
+      {% for ns in namespaces %}<option value="{{ ns.key }}">{{ ns.label }} ({{ ns.base_url }})</option>{% endfor %}</select></label>
+    <label>Informationsklass <select id="classification" style="width:auto">
+      {% for c in settings.classifications %}<option value="{{ c.key }}" {{ 'selected' if c.key == settings.default_classification }}>{{ c.label }}</option>{% endfor %}</select></label>
+  </div>
+  <div id="log" aria-live="polite">{% if followup %}<p class="muted small">Dialogen fortsätter – svara på Claudes
+    fråga eller beskriv om.</p>{% endif %}</div>
+  <form id="ask">
+    <textarea id="instruktion" rows="4" placeholder="T.ex. ”{{ examples[0] }}” (Ctrl+Enter skickar)" aria-label="Beskrivning"></textarea>
+    <div class="checks"><button type="submit" id="send" {{ 'disabled' if not namespaces }}>Skicka</button>
+      <span class="small muted" id="status"></span></div>
+  </form>
+  <div class="examples">{% for ex in examples %}<button type="button" class="secondary small-button">{{ ex }}</button>{% endfor %}</div>
+</div>
+<form method="post" action="/ny/ny" class="inline"><button class="secondary" type="submit">Börja om</button></form>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const log = $("log"), tools = {};
+  let busy = false;
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function pretty(t) { try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; } }
+  function short(v) { const s = typeof v === "string" ? v : JSON.stringify(v); return s.length > 70 ? s.slice(0, 70) + "…" : s; }
+  document.querySelectorAll(".examples button").forEach((b) => b.onclick = () => { $("instruktion").value = b.textContent; $("instruktion").focus(); });
+  function handle(ev) {
+    if (ev.type === "text") { const d = el("div", "msg assistant"); d.innerHTML = ev.html; log.append(d); }
+    else if (ev.type === "tool_use") {
+      const d = el("details", "tool"), s = el("summary");
+      s.append("→ ", el("b", null, ev.name), "(" + Object.entries(ev.input).map(([k, v]) => `${k}=${short(v)}`).join(", ") + ")");
+      d.append(s, el("pre", null, JSON.stringify(ev.input, null, 2))); tools[ev.id] = d; log.append(d);
+      $("status").textContent = `Anropar ${ev.name} …`;
+    } else if (ev.type === "tool_result") {
+      const d = tools[ev.id];
+      if (d) { d.append(el("pre", null, pretty(ev.text))); d.querySelector("summary").append(ev.is_error ? "  ✗ fel" : "  ✓"); if (ev.is_error) d.classList.add("error"); }
+      $("status").textContent = "Arbetar …";
+    } else if (ev.type === "done") {
+      if (ev.note) log.append(el("p", "msg-note", ev.note));
+      if (ev.project) { const p = el("p", "msg-done"); const a = el("a", null, `Öppna projektet ${ev.project.title}`);
+        a.href = "/p/" + encodeURIComponent(ev.project.id); p.append(a); log.append(p); }
+    } else if (ev.type === "error") { log.append(el("div", "errors", ev.text)); }
+  }
+  async function ask(text) {
+    if (busy) return; busy = true; $("send").disabled = true; $("status").textContent = "Arbetar …";
+    log.append(el("div", "msg user", text));
+    try {
+      const r = await fetch("/ny/fraga", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({instruktion: text, namespace: $("namespace").value, classification: $("classification").value})});
+      if (!r.ok) { let m = r.statusText; try { m = (await r.json()).error; } catch {} throw new Error(m); }
+      const reader = r.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+      for (;;) {
+        const {value, done} = await reader.read(); if (done) break;
+        buffer += decoder.decode(value, {stream: true}); let i;
+        while ((i = buffer.indexOf("\n\n")) >= 0) {
+          const line = buffer.slice(0, i); buffer = buffer.slice(i + 2);
+          if (line.startsWith("data: ")) handle(JSON.parse(line.slice(6)));
+        }
+      }
+    } catch (e) { log.append(el("div", "errors", e.message)); }
+    busy = false; $("send").disabled = false; $("status").textContent = "";
+  }
+  $("ask").onsubmit = (e) => { e.preventDefault(); const t = $("instruktion").value.trim(); if (t) { $("instruktion").value = ""; ask(t); } };
+  $("instruktion").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("ask").requestSubmit(); };
+})();
+</script>
+{% endblock %}

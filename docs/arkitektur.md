@@ -710,6 +710,35 @@ förslag (manuellt eller AI) → granskning (annan person) → införande → re
 * Ett utkasts märkning ("Förslag: … Motivering: …") följer inte med in i den släppta
   beskrivningen. Den finns kvar i projektets ursprung (`project.origin`) och i Provenance.
 
+## Organisationer och ägarskap (`admin/orgs.py`)
+
+Verktyget kan delas av flera organisationer. Varje användare arbetar för en organisation och
+varje projekt ägs av en organisation; ägarskapet uttrycks med FHIR i stället för en egen modell:
+
+```
+Organization (HSA-id / organisationsnummer)
+   ▲ organization
+PractitionerRole ── practitioner: användarnamnet (identifierare)
+                 └─ code: organisationsadministratör | användare + arbetsroller
+Projekt.organization ──► namnrymd (canonical URL) ägd av organisationen
+Release ──► Provenance.agent.onBehalfOf = organisationen, publisher = organisationen
+```
+
+Åtkomsten kontrolleras på servern i varje rutt: ett projekt som tillhör en annan organisation
+finns inte (404), uppladdade filer är knutna till organisationen som laddade upp dem, och en
+release spärras om en resurs ligger i en annan organisations namnrymd. Rollerna i
+organisationen kompletterar systemrollerna; organisationsadministratören förvaltar medlemmarna
+men kan aldrig ge systemrollen `administratör`.
+
+## Projekt från en beskrivning (`admin/start.py`)
+
+Som alternativ till inläsning beskriver redaktören vad som behövs. Claude använder samma
+läsande MCP-verktyg som AI-assistenten, tittar efter befintliga kodverk och urval (hos
+organisationen och på terminologitjänsten) och skapar projektet med ett skapa-verktyg per typ.
+Koder ur befintliga kodsystem valideras innan projektet skapas; det som inte finns blir öppna
+frågor. Projektet blir ett vanligt projekt i organisationen – ursprunget sparas och blir
+Provenance i den första releasen, och allt granskas och släpps genom den redaktionella kedjan.
+
 ## Nästa steg
 
 * **Hämta befintligt kodverk** från terminologitjänsten som nytt projekt

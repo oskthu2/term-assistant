@@ -22,6 +22,8 @@ MAPPING = {"kodverk-lasare": ["läsare"], "kodverk-redaktorer": ["läsare", "red
 
 
 def workspace(tmp_path, **auth_kw):
+    """En organisation: alla inloggade arbetar för standardorganisationen (som före organisationerna)."""
+    auth_kw.setdefault("default_membership", True)
     root = tmp_path / "ws"
     Workspace(root)
     Settings(namespaces=[Namespace(key="ex", label="Exempel", base_url="http://example.org/fhir")],

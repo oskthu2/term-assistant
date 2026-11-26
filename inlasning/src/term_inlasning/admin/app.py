@@ -40,7 +40,8 @@ from ..importer import conceptmap, lifecycle, metadata, supplement
 from ..importer.replacements import RELATIONS
 from ..importer.suggest import MappingProposal
 from ..importer.workbook import read_workbook
-from . import assistant, auth, editorial, ops
+from . import assistant, auth, editorial, ops, orgs
+from . import start as starting
 from .settings import Settings
 from .store import Workspace
 
@@ -103,6 +104,10 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
     auth_cfg = Settings.load(ws.root).auth  # inloggningsläget gäller tills verktyget startas om
     auth_warnings = auth.check_config(auth_cfg)
     roles_store = auth.RoleStore(ws.root)
+    boot = Settings.load(ws.root)
+    org_store = orgs.OrgStore(ws.root, boot.user_identifier_system)
+    org_store.ensure_default(boot.default_organization,
+                             next((n.publisher for n in boot.namespaces if n.publisher), None) or "Standardorganisationen")
     oidc_client = auth.OidcClient(auth_cfg.oidc, os.environ.get("TERM_OIDC_CLIENT_SECRET"), oidc_transport) \
         if auth_cfg.mode == "oidc" else None
     reg_path = Path(registry_path) if registry_path else ws.root / "registry.json"
@@ -141,8 +146,11 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         if "project" in ctx:
             ctx.setdefault("open_proposals", sum(p.status == "öppen" for p in ws.proposals(ctx["project"].id)))
         ctx.setdefault("errors", [])
-        ctx.setdefault("settings", settings())
         ident = identity(request)
+        if "settings" not in ctx:  # vyerna visar bara de namnrymder som användarens organisation äger
+            cfg = settings()
+            ctx["settings"] = cfg.model_copy(update={"namespaces": cfg.namespaces_for(ident.organization)})
+        ctx.setdefault("org", org_store.organization(ident.organization))
         return HTMLResponse(env.get_template(name).render(request=request, user=author(request), ident=ident,
                                                           can=ident.has, **ctx), status_code=status)
 
@@ -172,8 +180,43 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
                                       groups=user.get("groups", []), source="oidc",
                                       roles=auth.resolve_roles(current, roles_store, user["username"],
                                                                user.get("groups", [])))
+        if ident.authenticated:
+            member = orgs.resolve(org_store, current, ident.username, ident.groups, auth_cfg.mode == "demo",
+                                  settings().default_organization)
+            if member is not None:
+                ident.organization, ident.org_admin = member.organization, member.admin
+                ident.roles = ident.roles | frozenset(member.roles)
         request.state.identity = ident
         return ident
+
+    def project_org(project) -> str:
+        return project.organization or settings().default_organization
+
+    def may_see(ident: auth.Identity, project, write: bool) -> bool:
+        """Ett projekt ägs av en organisation: bara dess medlemmar arbetar med det. Verktygets administratör
+        kan läsa alla projekt (för support) men inte ändra dem."""
+        if ident.organization == project_org(project):
+            return True
+        return not write and ident.has("administratör")
+
+    def own(project, request: Request):
+        """Ett nytt projekt ägs av skaparens organisation; utgivaren blir organisationen om namnrymden inte
+        anger någon."""
+        ident = identity(request)
+        project.organization = ident.organization or settings().default_organization
+        org = org_store.organization(project.organization)
+        if org is not None and not project.template.codesystem.publisher:
+            project.template.codesystem.publisher = org.name
+        ws.save(project, author=author(request), action="Ägs av organisationen",
+                detail={"organisation": project.organization})
+        return project
+
+    def org_namespace(request: Request, cfg: Settings, key: str | None):
+        """En namnrymd som användarens organisation äger – andra organisationers namnrymder kan inte väljas."""
+        ns = cfg.namespace(key)
+        if ns is None or cfg.namespace_owner(ns) != identity(request).organization:
+            return None
+        return ns
 
     def need(role: str, endpoint):
         """Rutt som kräver en roll. Kontrollen görs på servern – knappar som döljs i vyn är bara bekvämlighet."""
@@ -186,6 +229,34 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
                 return render(request, "forbidden.html", status=401, needed=role, reason="inloggning")
             if not ident.has(role):
                 return render(request, "forbidden.html", status=403, needed=role, reason="roll")
+            if role != "administratör" and ident.organization is None \
+                    and not (role == "läsare" and ident.has("administratör")):
+                return render(request, "forbidden.html", status=403, needed=role, reason="organisation")
+            pid = request.path_params.get("pid")
+            if pid is not None:
+                try:
+                    project = ws.get(pid)
+                except KeyError:
+                    project = None
+                if project is not None and not may_see(ident, project, write=role != "läsare"
+                                                       or request.method not in ("GET", "HEAD")):
+                    return not_found(request, "Projektet")   # inte "förbjudet": röj inte andras projekt
+            uid = request.path_params.get("uid")
+            if uid is not None and ws.upload_owner(uid) not in (None, ident.organization):
+                return not_found(request, "Filen")
+            return await endpoint(request)
+        return guarded
+
+    def member(endpoint):
+        """Rutt för den egna organisationen: kräver inloggning och medlemskap, ingen särskild arbetsroll."""
+        async def guarded(request: Request):
+            ident = identity(request)
+            if not ident.authenticated:
+                if auth_cfg.mode == "oidc":
+                    return RedirectResponse(f"/auth/login?{urlencode({'next': request.url.path})}", status_code=303)
+                return render(request, "forbidden.html", status=401, needed="läsare", reason="inloggning")
+            if ident.organization is None:
+                return render(request, "forbidden.html", status=403, needed="läsare", reason="organisation")
             return await endpoint(request)
         return guarded
 
@@ -276,6 +347,97 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         roles_store.assign(username, roles, by=me)
         return redirect("/anvandare", f"Rollerna för {username} är sparade.")
 
+    # -- organisationer ------------------------------------------------------------------------------
+
+    def org_rows(oid: str) -> list[dict]:
+        seen = roles_store.all()["seen"]
+        return [{"m": m, "seen": seen.get(m.username, {})} for m in org_store.members(oid)]
+
+    async def organizations_page(request: Request, errors=None, status=200, form=None):
+        cfg = settings()
+        rows = [{"org": o, "members": org_store.members(o.id),
+                 "namespaces": [n for n in cfg.namespaces if cfg.namespace_owner(n) == o.id],
+                 "projects": sum(project_org(p) == o.id for p in ws.projects())}
+                for o in org_store.organizations()]
+        return render(request, "organizations.html", status=status, rows=rows, errors=errors or [], form=form or {},
+                      log=org_store.log(), default_org=cfg.default_organization, mapping=cfg.auth.organization_mapping,
+                      ORG_ROLES=orgs.ORG_ROLES, WORK_ROLES=orgs.WORK_ROLES)
+
+    async def organizations_save(request: Request):
+        form = dict(await request.form())
+        name = (form.get("name") or "").strip()
+        oid = (form.get("id") or "").strip() or orgs.org_id(name)
+        existing = org_store.organization(oid)
+        if existing is not None and form.get("new"):
+            return await organizations_page(request, [f"Organisationen {oid} finns redan."], 400, form)
+        org = orgs.Organization(id=oid, name=name, hsa_id=(form.get("hsa_id") or "").strip() or None,
+                                org_number=(form.get("org_number") or "").strip() or None,
+                                active=not form.get("inactive"))
+        try:
+            org_store.save_organization(org, by=author(request))
+            admin_user = (form.get("admin") or "").strip()
+            if admin_user:
+                org_store.set_membership(orgs.Membership(username=admin_user, organization=oid, admin=True,
+                                                         roles={"läsare", "redaktör"}), by=author(request),
+                                         allow_move=True)
+        except orgs.OrgError as exc:
+            return await organizations_page(request, [str(exc)], 400, form)
+        return redirect("/organisationer", f"{org.name} är sparad.")
+
+    async def organizations_member(request: Request):
+        """Verktygets administratör: lägg till, flytta eller ändra en medlem i vilken organisation som helst."""
+        form = dict(await request.form())
+        return await _save_member(request, form, request.path_params["oid"], "/organisationer", allow_move=True)
+
+    async def organizations_bundle(request: Request):
+        return JSONResponse(org_store.bundle(), media_type="application/fhir+json",
+                            headers={"Content-Disposition": 'attachment; filename="organisationer.json"'})
+
+    async def organization_page(request: Request, errors=None, status=200):
+        ident = identity(request)
+        org = org_store.organization(ident.organization)
+        if org is None:
+            return render(request, "forbidden.html", status=403, needed="läsare", reason="organisation")
+        cfg = settings()
+        return render(request, "organization.html", status=status, the_org=org, rows=org_rows(org.id),
+                      namespaces=cfg.namespaces_for(org.id), errors=errors or [], log=org_store.log(org.id),
+                      projects=[p for p in ws.projects() if project_org(p) == org.id],
+                      ORG_ROLES=orgs.ORG_ROLES, WORK_ROLES=orgs.WORK_ROLES, user_system=cfg.user_identifier_system)
+
+    async def organization_member(request: Request):
+        """Organisationsadministratören: medlemmar i den egna organisationen och deras arbetsroller."""
+        ident = identity(request)
+        if not ident.org_admin or ident.organization is None:
+            return render(request, "forbidden.html", status=403, needed="läsare", reason="organisationsadministratör")
+        form = dict(await request.form())
+        return await _save_member(request, form, ident.organization, "/organisation", allow_move=False)
+
+    async def _save_member(request: Request, form: dict, oid: str, back: str, allow_move: bool):
+        username = (form.get("username") or "").strip()
+        if not username:
+            return redirect(back, "Ange användarnamnet.")
+        try:
+            if form.get("remove"):
+                current = org_store.membership(username)
+                if current is None or current.organization != oid:
+                    raise orgs.OrgError(f"{username} är inte medlem i organisationen.")
+                org_store.remove_membership(username, by=author(request))
+                return redirect(back, f"{username} är borttagen ur organisationen.")
+            membership = orgs.Membership(username=username, organization=oid, admin=bool(form.get("admin")),
+                                         roles={r for r in orgs.WORK_ROLES if form.get(f"r_{r}")},
+                                         name=(form.get("name") or "").strip() or None)
+            org_store.set_membership(membership, by=author(request), allow_move=allow_move)
+        except orgs.OrgError as exc:
+            return redirect(back, str(exc))
+        return redirect(back, f"Medlemskapet för {username} är sparat.")
+
+    async def organization_bundle(request: Request):
+        ident = identity(request)
+        if ident.organization is None:
+            return JSONResponse({"error": "Du arbetar inte för någon organisation."}, status_code=403)
+        return JSONResponse(org_store.bundle(ident.organization), media_type="application/fhir+json",
+                            headers={"Content-Disposition": f'attachment; filename="{ident.organization}.json"'})
+
     def redirect(url: str, msg: str | None = None) -> RedirectResponse:
         return RedirectResponse(url + (f"?{urlencode({'msg': msg})}" if msg else ""), status_code=303)
 
@@ -294,7 +456,12 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
     # -- start, inställningar och inläsning ----------------------------------------------------
 
     async def index(request: Request):
-        return render(request, "index.html", projects=ws.projects())
+        ident = identity(request)
+        mine = [p for p in ws.projects() if project_org(p) == ident.organization]
+        others = [p for p in ws.projects() if project_org(p) != ident.organization] \
+            if ident.has("administratör") else []
+        return render(request, "index.html", projects=mine, other_projects=others,
+                      org_names={o.id: o.name for o in org_store.organizations()})
 
     async def settings_page(request: Request):
         return render(request, "settings.html", path=ws.root / "settings.json",
@@ -309,14 +476,18 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         cfg = settings()
         if upload is None or not getattr(upload, "filename", ""):
             return render(request, "import.html", status=400, base_url=base_url, errors=["Välj en fil."])
-        ns = cfg.namespace(form.get("namespace"))
+        ns = org_namespace(request, cfg, form.get("namespace"))
         if ns is not None:
             base = ns.base_url
         elif cfg.allow_custom_namespace and (form.get("base_url") or "").strip():
             base = form["base_url"].strip()
+            foreign = ops.foreign_namespace(cfg, base, identity(request).organization)
+            if foreign:
+                return render(request, "import.html", status=400, base_url=base_url, errors=[foreign])
         else:
             return render(request, "import.html", status=400, base_url=base_url, errors=["Välj en namnrymd."])
         uid, path = ws.save_upload(upload.filename, await upload.read())
+        ws.set_upload_owner(uid, identity(request).organization)
         try:
             reg = registry()
             plan, sheets = plan_import(path, base, reg, language=(form.get("language") or "sv").strip())
@@ -396,8 +567,9 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
             return _plan_page(request, uid, plan, choices, exc.messages, 400, selected)
         sheets = read_workbook(ws.upload_path(uid))
         project = ops.create_project(ws, proposal, sheets, title, author(request),
-                                     namespace=cfg.namespace(choices.get("namespace")),
+                                     namespace=org_namespace(request, cfg, choices.get("namespace")),
                                      classification=cfg.classification(choices.get("classification")).key)
+        own(project, request)
         learned = ops.learn_from_template(project.template, reg)
         reg.save(reg_path)
         ws.log(project.id, author(request), "Registret lärde sig mappningarna", {"alias": learned})
@@ -410,7 +582,8 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         if project is None:
             return not_found(request, "Projektet")
         return render(request, "project.html", project=project, data=data, releases=ws.releases(project.id),
-                      tpl=project.template, log=ws.read_log(project.id, 30))
+                      tpl=project.template, log=ws.read_log(project.id, 30),
+                      owner=org_store.organization(project_org(project)))
 
     async def project_meta(request: Request):
         project, _ = load(request.path_params["pid"])
@@ -437,7 +610,10 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
             if f"ext_{key}" in form:
                 tpl.external_systems[key] = (form.get(f"ext_{key}") or "").strip()
         if form.get("namespace") is not None:
-            tpl.namespace = form.get("namespace") or None
+            chosen = cfg.namespace(form.get("namespace") or None)
+            if chosen is not None and cfg.namespace_owner(chosen) != project_org(project):
+                return redirect(f"/p/{project.id}", f"Namnrymden {chosen.label} ägs av en annan organisation.")
+            tpl.namespace = chosen.key if chosen else None
         if form.get("classification"):
             tpl.classification = cfg.classification(form.get("classification")).key
         tpl.license_note = (form.get("license_note") or "").strip() or None
@@ -714,6 +890,91 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+    # -- starta ett projekt från en beskrivning --------------------------------------------------
+
+    starts = assistant.Conversations()
+
+    def has_claude() -> bool:
+        return bool(os.environ.get("ANTHROPIC_API_KEY")) or assistant_client_factory is not None
+
+    async def start_page(request: Request):
+        ident = identity(request)
+        return render(request, "start.html", namespaces=settings().namespaces_for(ident.organization),
+                      examples=starting.EXAMPLES, followup=bool(starts.get("ny", author(request))), api_key=has_claude())
+
+    async def start_ask(request: Request):
+        ident = identity(request)
+        org = org_store.organization(ident.organization)
+        if org is None:
+            return JSONResponse({"error": "Du arbetar inte för någon organisation."}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        instruction = str(body.get("instruktion") or "").strip()
+        if not instruction:
+            return JSONResponse({"error": "Beskriv vad som behövs."}, status_code=400)
+        if len(instruction) > 6000:
+            return JSONResponse({"error": "Beskrivningen är för lång – läs hellre in ett kalkylark."}, status_code=400)
+        cfg = settings()
+        ns = org_namespace(request, cfg, body.get("namespace")) or next(iter(cfg.namespaces_for(org.id)), None)
+        if ns is None:
+            return JSONResponse({"error": f"{org.name} har ingen namnrymd – be verktygets administratör lägga upp "
+                                          "en."}, status_code=400)
+        user = author(request)
+        key = f"ny:{user}"
+        if key in starts.busy:
+            return JSONResponse({"error": "Claude arbetar redan med en beskrivning – vänta tills den är klar."},
+                                status_code=409)
+        starts.busy.add(key)
+        events: asyncio.Queue = asyncio.Queue()
+        mine = [p for p in ws.projects() if project_org(p) == org.id]
+        run = starting.Start(ws, org, ns, cfg.classification(body.get("classification")).key, user, instruction,
+                             tx_client, mine)
+
+        def on_event(kind: str, data_: dict) -> None:
+            if kind in ("text", "done") and data_.get("text" if kind == "text" else "answer"):
+                data_ = data_ | {"html": assistant.render_markdown(data_["text" if kind == "text" else "answer"])}
+            events.put_nowait({"type": kind, **data_})
+
+        async def work():
+            try:
+                if assistant_client_factory is not None:
+                    client = assistant_client_factory()
+                else:
+                    from anthropic import AsyncAnthropic
+                    client = AsyncAnthropic()
+                messages = await starting.execute(run, starts.get("ny", user), client,
+                                                  assistant.mcp_command(mcp_command), on_event)
+                if run.created is not None:
+                    starts.reset("ny", user)          # nästa beskrivning börjar om
+                else:
+                    starts.set("ny", user, messages)  # Claude ställde en fråga eller pekade på något befintligt
+            except ImportError:
+                events.put_nowait({"type": "error", "text": "Kräver paketen anthropic och mcp: "
+                                   "pip install 'term-inlasning[assistent]'."})
+            except Exception as exc:  # noqa: BLE001 – nycklar, nätverk, MCP-servern …
+                text = "; ".join(exc.messages) if isinstance(exc, ops.OpError) else f"{type(exc).__name__}: {exc}"
+                if "api_key" in text.lower() or "authentication" in text.lower():
+                    text = f"Claude kunde inte anropas – ANTHROPIC_API_KEY saknas eller är ogiltig. ({text})"
+                events.put_nowait({"type": "error", "text": text})
+            finally:
+                starts.busy.discard(key)
+                events.put_nowait(None)
+
+        task = asyncio.create_task(work())
+
+        async def stream():
+            while (event := await events.get()) is not None:
+                yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+            await task
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    async def start_reset(request: Request):
+        starts.reset("ny", author(request))
+        return redirect("/ny", "Ny beskrivning.")
+
     async def assistant_reset(request: Request):
         conversations.reset(request.path_params["pid"], author(request))
         return redirect(f"/p/{request.path_params['pid']}/assistent", "Ny dialog.")
@@ -969,7 +1230,7 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
             errors.append("Ange ett namn på mappningen.")
         if not source or not target:
             errors.append("Ange källa (ValueSet eller CodeSystem) och målkodsystem.")
-        ns = cfg.namespace(form.get("namespace"))
+        ns = org_namespace(request, cfg, form.get("namespace"))
         if errors:
             return await mapping_new(request, errors, form, 400)
         source_system, source_vs, codes = source, None, []
@@ -1010,6 +1271,7 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         rows = ops.source_rows(tpl, codes) if form.get("fill") else []
         project = ops.create_mapping_project(ws, title, meta, spec, rows, author(request), namespace=ns,
                                              classification=cfg.classification(form.get("classification")).key)
+        own(project, request)
         return redirect(sheet_url(project, conceptmap.SHEET),
                         f"Mappningsprojektet är skapat med {len(rows)} källkoder att mappa.")
 
@@ -1044,7 +1306,7 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         base_title = base.get("title") or base.get("name") or codesystem
         title = (form.get("title") or "").strip() or f"{base_title} ({language})"
         name = re.sub(r"[^A-Za-z0-9]+", "_", _ascii(f"{base.get('name') or base_title}_{language}")).strip("_")
-        ns = cfg.namespace(form.get("namespace"))
+        ns = org_namespace(request, cfg, form.get("namespace"))
         url_base = (ns.base_url if ns else "http://example.org/fhir").rstrip("/")
         meta = CodeSystemMeta(url=f"{url_base}/CodeSystem/{name}", name=name, title=title, language=language,
                               description=(form.get("description") or "").strip() or None,
@@ -1055,6 +1317,7 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         project = ops.create_translation_project(ws, title, meta, spec, supplement.rows(tpl, codes), author(request),
                                                  namespace=ns,
                                                  classification=cfg.classification(form.get("classification")).key)
+        own(project, request)
         return redirect(sheet_url(project, supplement.SHEET), f"Översättningsprojektet är skapat med {len(codes)} koder.")
 
     async def fetch_new_codes(request: Request):
@@ -1109,6 +1372,7 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         except ops.OpError as exc:
             return redirect("/tx-forslag", "; ".join(exc.messages))
         uid, _ = ws.save_upload(upload.filename, content)
+        ws.set_upload_owner(uid, identity(request).organization)
         return redirect(f"/forslag/fil/{uid}", f"{len(resources)} resurser i {upload.filename}.")
 
     def _file_resources(uid: str) -> tuple[Path, list[dict]]:
@@ -1141,10 +1405,11 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
             resource.setdefault("id", resource.get("name"))
             title = (form.get("title") or resource.get("title") or resource.get("name") or resource["id"]).strip()
             project = ops.project_from_resource(ws, resource, title, author(request),
-                                                namespace=cfg.namespace(form.get("namespace")),
+                                                namespace=org_namespace(request, cfg, form.get("namespace")),
                                                 classification=cfg.classification(form.get("classification")).key,
                                                 base_codes=await _translation_base(resource),
                                                 source=f"fil {path.name}")
+            own(project, request)
         except KeyError:
             return render(request, "error.html", status=404, message="Filen finns inte.")
         except (ops.OpError, ValueError) as exc:
@@ -1164,10 +1429,11 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
             title = (form.get("title") or resource.get("title") or resource.get("name") or rid).strip()
             base_codes = await _translation_base(resource)
             project = ops.project_from_resource(ws, resource, title, author(request),
-                                                namespace=cfg.namespace(form.get("namespace")),
+                                                namespace=org_namespace(request, cfg, form.get("namespace")),
                                                 classification=cfg.classification(form.get("classification")).key,
                                                 base_codes=base_codes,
                                                 source=f"terminologitjänsten {ServerConfig.from_env().base_url}")
+            own(project, request)
         except ops.OpError as exc:
             return redirect("/tx-forslag", "; ".join(exc.messages))
         return redirect(f"/p/{project.id}", "Förslaget är taget in som projekt. Granska det innan release.")
@@ -1230,6 +1496,16 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         Route("/anvandare", need("administratör", users_page), methods=["GET"]),
         Route("/anvandare", need("administratör", users_save), methods=["POST"]),
         Route("/settings", need("administratör", settings_page)),
+        Route("/organisationer", need("administratör", organizations_page), methods=["GET"]),
+        Route("/organisationer", need("administratör", organizations_save), methods=["POST"]),
+        Route("/organisationer/bundle.json", need("administratör", organizations_bundle)),
+        Route("/organisationer/{oid}/medlem", need("administratör", organizations_member), methods=["POST"]),
+        Route("/organisation", member(organization_page), methods=["GET"]),
+        Route("/organisation/medlem", member(organization_member), methods=["POST"]),
+        Route("/organisation/bundle.json", member(organization_bundle)),
+        Route("/ny", need("redaktör", start_page), methods=["GET"]),
+        Route("/ny/fraga", need("redaktör", start_ask), methods=["POST"]),
+        Route("/ny/ny", need("redaktör", start_reset), methods=["POST"]),
         Route("/import", need("redaktör", import_form), methods=["GET"]),
         Route("/import", need("redaktör", import_upload), methods=["POST"]),
         Route("/import/{uid}", need("redaktör", import_plan)),

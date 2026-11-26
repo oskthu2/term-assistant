@@ -4,6 +4,15 @@
 {% if reason == 'inloggning' %}
 <h1>Inloggning krävs</h1>
 <p>Du är inte inloggad. Verktyget kräver inloggning via organisationens inloggningstjänst.</p>
+{% elif reason == 'organisation' %}
+<h1>Ingen organisation</h1>
+<p>Du är inloggad som <span class="mono">{{ user }}</span> men arbetar inte för någon organisation i verktyget.
+  Kodverk, urval och mappningar ägs av organisationer, så du behöver ett medlemskap. Be din organisations
+  administratör lägga till dig, eller be verktygets administratör koppla din grupp i inloggningstjänsten
+  till organisationen.</p>
+{% elif reason == 'organisationsadministratör' %}
+<h1>Ingen behörighet</h1>
+<p>Det här kräver att du är organisationsadministratör i din organisation.</p>
 {% else %}
 <h1>Ingen behörighet</h1>
 <p>Det här kräver rollen <strong>{{ needed }}</strong> – {{ ROLES[needed] }}.</p>

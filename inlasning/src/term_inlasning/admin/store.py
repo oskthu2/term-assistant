@@ -2,7 +2,7 @@
 
     <arbetsyta>/
       uploads/<id>/<fil>               uppladdade källfiler + cachad importplan
-      projects/<id>/project.json       metadata, mall, öppna frågor
+      projects/<id>/project.json       metadata, mall, öppna frågor, ägande organisation
       projects/<id>/data.json          raderna per blad (arbetskopian)
       projects/<id>/releases/<v>.json  releasekandidater och releaser
       projects/<id>/log.jsonl          ändringslogg (vem, när, vad)
@@ -85,6 +85,8 @@ class Project(BaseModel):
     flags: dict[str, dict[str, Flag]] = Field(default_factory=dict, description="Blad -> kod -> flagga")
     origin: dict[str, Any] | None = Field(None, description="Varifrån projektet kom när det togs in från ett "
                                                            "utkast (fil eller terminologitjänst) – blir Provenance")
+    organization: str | None = Field(None, description="Organisationen som äger projektet (orgs.py); tomt = "
+                                                       "standardorganisationen")
 
 
 class Release(BaseModel):
@@ -148,6 +150,17 @@ class Workspace:
         if not files:
             raise KeyError(uid)
         return files[0]
+
+    def set_upload_owner(self, uid: str, organization: str | None) -> None:
+        """Organisationen som laddade upp filen – bara dess medlemmar kommer åt inläsningen."""
+        if organization:
+            (self.upload_path(uid).parent / ".agare").write_text(organization, encoding="utf-8")
+
+    def upload_owner(self, uid: str) -> str | None:
+        try:
+            return (self.upload_path(uid).parent / ".agare").read_text(encoding="utf-8").strip() or None
+        except (KeyError, OSError):
+            return None
 
     def upload_cache(self, uid: str) -> Path:
         return self.upload_path(uid).parent / ".plan.json"

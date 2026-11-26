@@ -29,6 +29,8 @@ term-inlasning admin --workspace ./arbetsyta
 # öppna http://127.0.0.1:8000
 ```
 
+0. **Starta från en beskrivning** (alternativ till inläsning): beskriv vad som behövs, så skapar
+   Claude projektet – se *Starta ett projekt från en beskrivning* nedan.
 1. **Ny inläsning**: ladda upp Excel, CSV eller PDF och välj **namnrymd** (canonical URL, OID-rot,
    utgivare) och **informationsklass**. Du ser bedömningen per flik (avvisad med tips,
    urval, familj, referenslista …) och ett mallförslag per kodverk eller urval.
@@ -99,9 +101,9 @@ Verktyget har tre lägen (`auth.mode` i `settings.json`):
 | `redaktör` | läsa in, skapa och ändra projekt, skapa releasekandidater, ta in förslag från terminologitjänsten |
 | `granskare` | godkänna eller avslå ändringsförslag och releasekandidater. Fyra ögon gäller fortfarande: man kan inte godkänna sitt eget |
 | `publicerare` | publicera godkända releaser |
-| `administratör` | inställningar och rolltilldelning |
+| `administratör` | hela verktyget: inställningar, organisationer och rolltilldelning |
 
-En användare får rollerna från tre källor:
+En användare får rollerna från fyra källor:
 
 1. **Grupper i IdP:n** via `auth.role_mapping`. Det är det enkla sättet i drift: lägg användaren
    i rätt grupp i katalogen, så följer behörigheten med, och den försvinner när personen slutar.
@@ -109,6 +111,7 @@ En användare får rollerna från tre källor:
    som loggat in, med grupper och de roller grupperna ger. Varje ändring loggas i
    `<arbetsyta>/behorighet.log.jsonl`; tilldelningarna sparas i `<arbetsyta>/roller.json`.
 3. **`auth.default_roles`**, roller som alla inloggade får, till exempel `["läsare"]`.
+4. **Organisationen** – arbetsroller som organisationsadministratören gett personen (se nedan).
 
 I demoläget har en användare utan lokal tilldelning alla roller, så att demon fungerar
 direkt. Tilldela en roll lokalt (t.ex. bara `läsare` till cecilia) för att visa hur
@@ -163,6 +166,78 @@ Hemligheter läses bara från miljövariabler, aldrig från `settings.json`:
 - Kör alltid bakom https i drift (TLS i proxyn eller lastbalanseraren) och sätt `public_url`.
 
 **Prova lokalt** med en mockad IdP (Keycloak), se [`../mock-idp`](../mock-idp/README.md).
+
+### Organisationer och ägarskap
+
+Varje användare arbetar för en organisation, och varje projekt – kodverk, urval, mappning,
+översättning – ägs av en organisation. Bara organisationens medlemmar ser och ändrar dess projekt;
+för andra finns projektet inte (404). Verktygets `administratör` kan läsa alla projekt för support
+men inte ändra dem.
+
+Ägarskapet uttrycks med FHIR:s egna mekanismer:
+
+| Mekanism | Vad |
+|---|---|
+| `Organization` | organisationen, med HSA-id (`urn:oid:1.2.752.29.4.19`) eller organisationsnummer (`urn:oid:2.5.4.97`) enligt HL7 Sveriges basprofil |
+| `PractitionerRole` | att en användare arbetar för organisationen: `practitioner` (användarnamnet som identifierare i `user_identifier_system`), `organization`, och `code` med rollen i organisationen plus arbetsrollerna |
+| `Provenance.agent.onBehalfOf` | i varje release: för vilken organisation personerna arbetat |
+| `publisher` | resurserna ges ut av organisationen när namnrymden inte anger någon utgivare |
+| canonical URL | namnrymder hör till en organisation (`namespaces[].organization`); bara den organisationens projekt får välja dem, och en release spärras om en resurs ligger i en annan organisations namnrymd |
+
+Registret ligger i `<arbetsyta>/organisationer.json` som en FHIR-Bundle och kan hämtas under
+**Organisationer** (hela) eller **min organisation** (den egna). Ändringar loggas i
+`organisationer.log.jsonl`.
+
+**Roller i organisationen:**
+
+| Roll | Får |
+|---|---|
+| organisationsadministratör | lägga till och ta bort medlemmar i den egna organisationen och ge dem arbetsroller (`läsare`, `redaktör`, `granskare`, `publicerare` – aldrig `administratör`). Organisationen måste alltid ha minst en |
+| användare | arbeta med organisationens projekt enligt sina arbetsroller |
+
+Verktygets `administratör` skapar organisationer, utser den första organisationsadministratören
+och kan flytta personer mellan organisationer. En person arbetar för en organisation i taget.
+
+**Varifrån organisationen kommer:**
+
+1. Ett lokalt medlemskap (`PractitionerRole` i registret) går först.
+2. Annars en grupp i IdP:n via `auth.organization_mapping`, t.ex.
+   `{"region-b-kodverk": {"organization": "region-b"}, "region-b-admin": {"organization": "region-b", "admin": true}}`.
+3. Med `auth.default_membership: true` arbetar den som saknar båda för standardorganisationen
+   (`default_organization`) som användare. Det passar när bara en organisation använder verktyget.
+   Standard är av; då kommer den som saknar organisation inte åt några projekt.
+
+I demoläget arbetar den som saknar medlemskap för standardorganisationen som
+organisationsadministratör. Projekt och namnrymder som fanns före organisationerna hör till
+standardorganisationen, som skapas automatiskt med namnet från första namnrymdens utgivare.
+
+### Starta ett projekt från en beskrivning
+
+**Nytt projekt** (`/ny`, kräver `redaktör`) är ett alternativ till att läsa in ett kalkylark.
+Beskriv vad som behövs, till exempel *"Ett kodverk för typ av vårdkontakt: fysiskt besök,
+telefon, video, chatt och hembesök, med definitioner"* eller *"Ett urval av civilstånd ur HL7 v3
+för ett vårdregister"*. Claude arbetar med MCP-serverns läsande verktyg (samma som AI-assistenten
+i projektet) och fem egna verktyg:
+
+| Verktyg | Gör |
+|---|---|
+| `org_projects` | visar organisationens egna projekt, så att Claude ser vad som redan finns |
+| `create_codesystem` | kodverk (CodeSystem) med nya, egna koder, definitioner och ev. hierarki |
+| `create_valueset` | urval (ValueSet) av koder ur befintliga kodsystem |
+| `create_conceptmap` | mappning (ConceptMap) från ett kodsystem till ett annat |
+| `create_translation` | översättning (CodeSystem-supplement) av ett befintligt kodsystem |
+
+- **Återanvänd först.** Claude letar först hos organisationen och på terminologitjänsten. Finns
+  något som motsvarar beskrivningen föreslår Claude det i stället för att skapa nytt, och kan
+  ställa en fråga innan projektet skapas. Dialogen fortsätter tills ett projekt har skapats.
+- **Kontrollerat.** Koder ur befintliga kodsystem valideras mot terminologitjänsten (eller
+  organisationens egna kodverk) innan projektet skapas. Okända koder tas inte med och blir öppna
+  frågor i projektet. Ett nytt kodverk får inte krocka med en befintlig canonical URL.
+- **Organisationens.** Projektet ägs av användarens organisation och hamnar under en av dess
+  namnrymder. Högst 300 koder; större kodverk läses hellre in från ett kalkylark.
+- **Proveniens.** Den första releasen får en Provenance där Claude (Device) är författare och
+  personen registrerare, med beskrivningen (SHA-256), terminologitjänsten, verktygsanropen och de
+  kontrollerade koderna som underlag. Därefter granskas och släpps projektet som vanligt.
 
 ### Mappningar (ConceptMap)
 
@@ -348,6 +423,8 @@ src/term_inlasning/
     release.py           releasekandidat, release, diff, releasepolicy
   admin/
     app.py               webbappen (Starlette + Jinja2, serverrenderad)
+    orgs.py              organisationer och medlemskap (FHIR Organization, PractitionerRole)
+    start.py             starta ett projekt från en beskrivning (Claude + MCP)
     ops.py               projekt, celler, kolumnändringar, avveckling, releaser
     store.py             arbetsyta på disk (JSON) och ändringslogg
     templates/, static/  sidor och stil

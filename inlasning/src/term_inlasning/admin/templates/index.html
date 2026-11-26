@@ -1,12 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Projekt</h1>
-<div class="actions"><a class="button" href="/import">Läs in ett kalkylark</a>
+<h1>Projekt{% if org %} – {{ org.name }}{% endif %}</h1>
+<div class="actions"><a class="button" href="/ny">Starta från en beskrivning</a>
+  <a class="button secondary" href="/import">Läs in ett kalkylark</a>
   <a class="button secondary" href="/mappning/ny">Ny mappning</a>
   <a class="button secondary" href="/oversattning/ny">Ny översättning</a>
   <a class="button secondary" href="/tx-forslag">Förslag och utkast</a></div>
 {% if not projects %}
-<div class="panel">Inga projekt ännu. Börja med att läsa in ett kodverk i Excel, CSV eller PDF.
+<div class="panel">Inga projekt ännu. Börja med att beskriva vad som behövs – Claude föreslår ett kodverk, urval,
+en mappning eller en översättning – eller läs in ett kodverk i Excel, CSV eller PDF.
 Det bedöms först, sedan får du ett förslag på mall som blir projektets administrationsvy.</div>
 {% else %}
 <table>
@@ -20,6 +22,19 @@ Det bedöms först, sedan får du ett förslag på mall som blir projektets admi
     <td class="small muted">{{ p.source_file or '' }}</td>
     <td class="small muted">{{ p.updated[:16].replace('T', ' ') }}</td>
   </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% if other_projects %}
+<h2>Andra organisationers projekt</h2>
+<p class="muted small">Du ser dem som verktygets administratör och kan läsa men inte ändra dem.</p>
+<table>
+  <tr><th>Projekt</th><th>Organisation</th><th>Version</th><th>Ändrat</th></tr>
+  {% for p in other_projects %}
+  <tr><td><a href="/p/{{ p.id }}">{{ p.title }}</a></td>
+    <td>{{ org_names.get(p.organization or settings.default_organization, p.organization or settings.default_organization) }}</td>
+    <td class="mono">{{ p.template.codesystem.version }}</td>
+    <td class="small muted">{{ p.updated[:16].replace('T', ' ') }}</td></tr>
   {% endfor %}
 </table>
 {% endif %}

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}{{ the_org.name }}{% endblock %}
+{% block content %}
+<h1>{{ the_org.name }}</h1>
+<p class="muted">Du arbetar för {{ the_org.name }}{% if ident.org_admin %} som <strong>organisationsadministratör</strong>{% else %} som användare{% endif %}.
+  Organisationen äger sina kodverk, urval, mappningar och översättningar: bara dess medlemmar ser och
+  ändrar projekten, och releaserna publiceras under organisationens namnrymder med organisationen som
+  utgivare och som den personerna arbetat för i proveniensen (<code>Provenance.agent.onBehalfOf</code>).</p>
+
+<div class="panel small">
+  <div>Id: <span class="mono">{{ the_org.id }}</span></div>
+  {% if the_org.hsa_id %}<div>HSA-id: <span class="mono">{{ the_org.hsa_id }}</span></div>{% endif %}
+  {% if the_org.org_number %}<div>Organisationsnummer: <span class="mono">{{ the_org.org_number }}</span></div>{% endif %}
+  <div>Namnrymder:
+    {% for n in namespaces %}<span class="mono">{{ n.base_url }}</span> ({{ n.label }}){{ ', ' if not loop.last }}{% else %}<em>inga – be verktygets administratör lägga upp en</em>{% endfor %}</div>
+  <div>Projekt: {{ projects|length }}</div>
+  <div><a href="/organisation/bundle.json">Organisationen och medlemmarna som FHIR-Bundle</a>
+    (Organization och PractitionerRole)</div>
+</div>
+
+<h2>Medlemmar</h2>
+<table>
+  <tr><th>Användare</th><th>Roll i organisationen</th><th>Arbetsroller</th>{% if ident.org_admin %}<th></th>{% endif %}</tr>
+  {% for row in rows %}{% set m = row.m %}
+  <tr>
+    <td><span class="mono">{{ m.username }}</span>{% if m.name %}<br>{{ m.name }}{% endif %}
+      {% if row.seen.last_seen %}<br><span class="muted small">senast {{ row.seen.last_seen }}</span>{% endif %}</td>
+    {% if ident.org_admin %}
+    <td colspan="2">
+      <form method="post" action="/organisation/medlem" class="checks">
+        <input type="hidden" name="username" value="{{ m.username }}">
+        <label><input type="checkbox" name="admin" {{ 'checked' if m.admin }}> organisationsadministratör</label> ·
+        {% for r in WORK_ROLES %}<label><input type="checkbox" name="r_{{ r }}" {{ 'checked' if r in m.roles }}> {{ r }}</label> {% endfor %}
+        <button>Spara</button>
+      </form>
+    </td>
+    <td><form method="post" action="/organisation/medlem" class="inline">
+        <input type="hidden" name="username" value="{{ m.username }}"><input type="hidden" name="remove" value="1">
+        <button class="secondary">Ta bort</button></form></td>
+    {% else %}
+    <td>{{ ORG_ROLES['organisationsadministratör'] if m.admin else ORG_ROLES['användare'] }}</td>
+    <td>{% for r in m.roles|sort %}<span class="badge">{{ r }}</span> {% endfor %}</td>
+    {% endif %}
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">Inga lokala medlemskap{% if ident.organization %} – medlemskapet kan komma från en grupp i inloggningstjänsten{% endif %}.</td></tr>
+  {% endfor %}
+</table>
+
+{% if ident.org_admin %}
+<h3>Lägg till en medlem</h3>
+<p class="muted">Användarnamnet ska vara samma som inloggningstjänsten skickar. Medlemskapet sparas som en
+  <code>PractitionerRole</code> (användaren i <code>{{ user_system }}</code>). En person kan bara arbeta för en
+  organisation; den som redan arbetar för en annan organisation flyttas av verktygets administratör.</p>
+<form method="post" action="/organisation/medlem" class="checks">
+  <input name="username" placeholder="användarnamn" style="width:auto" required>
+  <input name="name" placeholder="namn (valfritt)" style="width:auto">
+  <label><input type="checkbox" name="admin"> organisationsadministratör</label> ·
+  {% for r in WORK_ROLES %}<label><input type="checkbox" name="r_{{ r }}" {{ 'checked' if r == 'läsare' }}> {{ r }}</label> {% endfor %}
+  <button>Lägg till</button>
+</form>
+{% endif %}
+
+<h2>Logg</h2>
+<table>
+  <tr><th>Tid</th><th>Av</th><th>Händelse</th><th>Användare</th><th>Efter</th></tr>
+  {% for e in log %}
+  <tr><td>{{ e['tid'] }}</td><td>{{ e['av'] }}</td><td>{{ e['händelse'] }}</td><td>{{ e.get('användare', '') }}</td>
+    <td>{% if e.get('administratör') %}<span class="badge">organisationsadministratör</span> {% endif %}{{ (e.get('roller') or [])|join(', ') }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">Inga ändringar.</td></tr>{% endfor %}
+</table>
+{% endblock %}
