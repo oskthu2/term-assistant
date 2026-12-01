@@ -371,3 +371,17 @@ def check_config(auth, production: bool | None = None) -> list[str]:
     if errors:
         raise ConfigError("; ".join(errors))
     return warnings
+
+
+def check_ai(policy, production: bool | None = None) -> list[str]:
+    """Varningar för Claude-inställningarna (ai_access): en gemensam nyckel i drift debiterar ett konto för
+    alla organisationer."""
+    production = os.environ.get("TERM_PRODUCTION") == "1" if production is None else production
+    warnings = []
+    if production and policy.shared_credentials:
+        warnings.append("ai.shared_credentials är på i drift – organisationer utan egna inloggningsuppgifter "
+                        "använder den gemensamma nyckeln och debiteras inte själva.")
+    if production and os.environ.get("ANTHROPIC_API_KEY") and not policy.shared_credentials:
+        warnings.append("ANTHROPIC_API_KEY är satt men används inte (ai.shared_credentials är av i drift). Ta bort "
+                        "den från miljön.")
+    return warnings

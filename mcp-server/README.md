@@ -146,9 +146,13 @@ Utan instruktion startar en dialog med exempel. Varje verktygsanrop visas
 (`→ lookup_code(system=…, code=…)`) med en kort sammanfattning av svaret.
 
 - **Terminologitjänst:** `--tx URL`, annars `TX_BASE_URL`, annars `http://localhost:8080/fhir`.
-- **Claude:** kräver `ANTHROPIC_API_KEY`, eller en profil från `ant auth login`. Server-side
-  fallback är påslaget (`fallbacks: "default"`): om modellen avböjer en begäran tar en annan
-  modell över i samma anrop.
+- **Claude:** kräver `ANTHROPIC_API_KEY`, en profil från `ant auth login`, eller federation
+  (Workload Identity Federation): sätt `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`,
+  `ANTHROPIC_WORKSPACE_ID` och `ANTHROPIC_IDENTITY_TOKEN_FILE`, så växlar SDK:n en kortlivad
+  identitetstoken mot en åtkomsttoken utan lagrad nyckel. Kör en instans per organisation för att
+  förbrukningen ska hamna i respektive organisations workspace. Ambitionsnivån sätts med
+  `TERM_MCP_EFFORT` (`low`–`max`, standard `medium`). Server-side fallback är påslaget
+  (`fallbacks: "default"`): om modellen avböjer en begäran tar en annan modell över i samma anrop.
 - **Utan API-nyckel:** `--verktyg` listar verktygen och `--anropa VERKTYG '{"arg": …}'` anropar
   ett verktyg direkt.
 

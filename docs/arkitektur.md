@@ -730,6 +730,15 @@ release spärras om en resurs ligger i en annan organisations namnrymd. Rollerna
 organisationen kompletterar systemrollerna; organisationsadministratören förvaltar medlemmarna
 men kan aldrig ge systemrollen `administratör`.
 
+## Claude per organisation (`admin/ai_access.py`)
+
+Varje organisation loggar in hos Anthropic med egna uppgifter, så att förbrukningen hamnar i dess
+egen workspace eller eget konto. Federation går först: en kortlivad identitetstoken från driftmiljön
+växlas mot en åtkomsttoken via en federationsregel, och verktyget lagrar bara id:n. En API-nyckel
+anges bara som referens till en hemlighet. Åtkomsttoken delas per organisation i processen och
+förnyas strax innan den går ut. Organisationsadministratören väljer ambitionsnivå inom ett tak, och
+proveniensen anger workspace och ambitionsnivå för varje AI-bidrag.
+
 ## Projekt från en beskrivning (`admin/start.py`)
 
 Som alternativ till inläsning beskriver redaktören vad som behövs. Claude använder samma

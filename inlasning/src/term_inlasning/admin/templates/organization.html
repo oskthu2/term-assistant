@@ -18,6 +18,29 @@
     (Organization och PractitionerRole)</div>
 </div>
 
+<h2>Claude</h2>
+<div class="panel small">
+  {% if ai.problem %}<div class="errors">{{ ai.problem }}</div>{% endif %}
+  <div>Förbrukningen hamnar i:
+    {% if ai.credential and ai.credential.type == 'federation' %}organisationens Anthropic-workspace
+      <span class="mono">{{ ai.credential.workspace_id }}</span> via <b>federation</b> (ingen lagrad nyckel)
+    {% elif ai.credential %}organisationens egen nyckel{% if ai.credential.workspace_id %} (workspace <span class="mono">{{ ai.credential.workspace_id }}</span>){% endif %}
+    {% else %}verktygets gemensamma konto{% endif %}</div>
+  <div>Ambitionsnivå: <b>{{ EFFORT_LABELS[ai.effort] }}</b> (högst {{ EFFORT_LABELS[ai_policy.max_effort] }}). Högre nivå ger
+    grundligare svar men fler tokens – och högre kostnad.</div>
+  {% if ident.org_admin %}
+  <form method="post" action="/organisation/ai" class="checks">
+    <label><input type="checkbox" name="enabled" {{ 'checked' if ai.enabled }}> AI påslaget</label>
+    <label>Ambitionsnivå <select name="effort" style="width:auto">
+      <option value="" {{ 'selected' if not ai.wanted }}>standard ({{ EFFORT_LABELS[ai_policy.default_effort] }})</option>
+      {% for e in EFFORTS if EFFORTS.index(e) <= EFFORTS.index(ai_policy.max_effort) %}<option value="{{ e }}" {{ 'selected' if ai.wanted == e }}>{{ EFFORT_LABELS[e] }}</option>{% endfor %}
+    </select></label>
+    <button>Spara</button>
+  </form>
+  <div class="muted">Inloggningsuppgifterna till Anthropic läggs upp av verktygets administratör.</div>
+  {% endif %}
+</div>
+
 <h2>Medlemmar</h2>
 <table>
   <tr><th>Användare</th><th>Roll i organisationen</th><th>Arbetsroller</th>{% if ident.org_admin %}<th></th>{% endif %}</tr>

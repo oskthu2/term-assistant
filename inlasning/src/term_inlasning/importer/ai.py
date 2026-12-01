@@ -82,6 +82,7 @@ def refine_with_claude(
     source_file: str | None = None,
     sample_rows: int = 15,
     client=None,
+    effort: str = "medium",
 ) -> MappingProposal:
     import anthropic
 
@@ -109,7 +110,7 @@ def refine_with_claude(
         max_tokens=16000,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user}],
-        output_config={"effort": "medium"},
+        output_config={"effort": effort},
         output_format=AiMapping,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",

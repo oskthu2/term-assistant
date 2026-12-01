@@ -7,8 +7,8 @@
 terminologitjänsten genom MCP-servern och lägger sina ändringar som <b>förslag</b> under
 <a href="/p/{{ project.id }}/proposals">Förslag</a>, där de granskas innan något ändras. Nya målkoder
 kontrolleras mot terminologitjänsten innan ett förslag sparas.</p>
-{% if not api_key %}<div class="errors">ANTHROPIC_API_KEY saknas – assistenten kan inte svara. Lägg nyckeln som
-  miljövariabel (Codespaces-hemlighet) och starta om verktyget.</div>{% endif %}
+{% if ai_problem %}<div class="errors">{{ ai_problem }}</div>{% endif %}
+<p class="small muted">Ambitionsnivå: <b>{{ {'low': 'låg', 'medium': 'medel', 'high': 'hög', 'xhigh': 'mycket hög', 'max': 'högsta'}[effort] }}</b> – sätts av organisationsadministratören under <a href="/organisation">min organisation</a>.</p>
 <div class="panel assistant">
   <div id="log" aria-live="polite">{% if followup %}<p class="muted small">Dialogen fortsätter – assistenten
     minns tidigare instruktioner i projektet.</p>{% endif %}</div>

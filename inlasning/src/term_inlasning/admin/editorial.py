@@ -197,7 +197,7 @@ class AiSuggestions(BaseModel):
 
 
 def ai_review(ws: Workspace, project: Project, data: dict[str, SheetData], sheet: str, author: str,
-              client=None, max_rows: int = 200) -> list[Proposal]:
+              client=None, max_rows: int = 200, effort: str = "medium", claude: dict | None = None) -> list[Proposal]:
     """Låt Claude föreslå förbättringar av ett blad. Förslagen läggs i kedjan, oinförda."""
     tpl = project.template
     editable = _editable_columns(project)
@@ -221,7 +221,7 @@ def ai_review(ws: Workspace, project: Project, data: dict[str, SheetData], sheet
         max_tokens=16000,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user}],
-        output_config={"effort": "medium"},
+        output_config={"effort": effort},
         output_format=AiSuggestions,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
@@ -239,7 +239,7 @@ def ai_review(ws: Workspace, project: Project, data: dict[str, SheetData], sheet
         if s.kind != "dubblett" and (s.value or None) == (row.get(s.column) or None):
             continue
         provenance = {"model": served_by, "request_id": getattr(response, "id", None), "created": now(),
-                      "input_sha256": digest, "kind": s.kind,
+                      "input_sha256": digest, "kind": s.kind, "claude": claude or None,
                       "usage": {"input_tokens": getattr(usage, "input_tokens", None),
                                 "output_tokens": getattr(usage, "output_tokens", None)} if usage else None}
         changes = {} if s.kind == "dubblett" else {s.column: s.value}

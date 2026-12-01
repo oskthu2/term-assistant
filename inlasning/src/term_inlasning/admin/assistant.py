@@ -126,6 +126,8 @@ class Run:
         self.instruction, self.tx_client = instruction, tx_client
         self.created: list[Proposal] = []
         self.model = MODEL
+        self.effort = "medium"                 # organisationens ambitionsnivå (ai_access)
+        self.claude: dict[str, Any] = {}       # vems Claude-konto anropen gick mot (ai_access.Use)
         self.tools_used: list[str] = []        # verktygsanrop i ordning, fram till varje förslag
         self.mcp_server: dict[str, Any] = {}   # MCP-serverns server_info: terminologitjänst, edition, programvara
         from ..config import ServerConfig
@@ -140,7 +142,7 @@ class Run:
         return {"model": self.model, "created": now(), "kind": "assistent", "instruction": self.instruction,
                 "instruction_sha256": hashlib.sha256(self.instruction.encode()).hexdigest(),
                 "terminology_server": self.terminology_server, "mcp_server": self.mcp_server or None,
-                "tools": tools, "verified": verified or []}
+                "tools": tools, "verified": verified or [], "claude": self.claude or None}
 
     # -- projektets verktyg -------------------------------------------------------------
 
@@ -322,7 +324,7 @@ async def execute(run: Run, history: list[dict], client, command: list[str],
             messages = [*history, {"role": "user", "content": content}]
             runner = client.beta.messages.tool_runner(
                 model=MODEL, max_tokens=16000, system=SYSTEM.format(max_rows=MAX_ROWS), tools=tools,
-                messages=messages, output_config={"effort": "medium"},
+                messages=messages, output_config={"effort": run.effort},
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default", max_iterations=30)
             final = None
             async for message in runner:

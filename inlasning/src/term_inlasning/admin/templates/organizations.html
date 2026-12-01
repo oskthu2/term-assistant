@@ -10,7 +10,7 @@
   <span class="mono">{{ default_org }}</span>.</p>
 
 <table>
-  <tr><th>Organisation</th><th>Identifierare</th><th>Namnrymder</th><th>Projekt</th><th>Medlemmar</th></tr>
+  <tr><th>Organisation</th><th>Identifierare</th><th>Namnrymder</th><th>Projekt</th><th>Medlemmar</th><th>Claude</th></tr>
   {% for row in rows %}{% set o = row.org %}
   <tr>
     <td><strong>{{ o.name }}</strong><br><span class="mono small">{{ o.id }}</span>{% if not o.active %} <span class="badge warn">inaktiv</span>{% endif %}
@@ -29,9 +29,38 @@
           <button>Spara</button>
         </form></details>
     </td>
+    <td class="small">{% set c = row.ai.credential %}
+      {% if c and c.type == 'federation' %}<span class="badge">federation</span><br><span class="mono">{{ c.workspace_id }}</span>
+      {% elif c %}<span class="badge">nyckel</span><br><span class="mono">{{ c.secret_ref }}</span>
+      {% else %}<span class="muted">gemensam{% if not shared_ai %} – används inte i drift{% endif %}</span>{% endif %}
+      <br>{{ EFFORT_LABELS[row.ai.effort] }}{% if not row.ai.enabled %} · <span class="badge warn">avstängt</span>{% endif %}
+      <details><summary>Inloggning till Claude</summary>
+        <form method="post" action="/organisationer/{{ o.id }}/ai">
+          <label>Typ <select name="type" style="width:auto">
+            <option value="federation" {{ 'selected' if not c or c.type == 'federation' }}>federation (rekommenderas)</option>
+            <option value="nyckel" {{ 'selected' if c and c.type == 'nyckel' }}>nyckel via hemlighetsreferens</option>
+            <option value="ingen">ingen (gemensam)</option></select></label>
+          <label>Anthropic-organisation (UUID) <input name="anthropic_organization_id" value="{{ c.anthropic_organization_id if c and c.anthropic_organization_id else '' }}"></label>
+          <label>Federationsregel <input name="federation_rule_id" placeholder="fdrl_…" value="{{ c.federation_rule_id if c and c.federation_rule_id else '' }}"></label>
+          <label>Workspace <input name="workspace_id" placeholder="wrkspc_…" value="{{ c.workspace_id if c and c.workspace_id else '' }}"></label>
+          <label>Servicekonto (valfritt) <input name="service_account_id" placeholder="svac_…" value="{{ c.service_account_id if c and c.service_account_id else '' }}"></label>
+          <label>Egen identitetstoken (fil, under {{ ai_policy.identity_token_dir }}) <input name="identity_token_file" placeholder="{{ ai_policy.identity_token_file or '' }}" value="{{ c.identity_token_file if c and c.identity_token_file else '' }}"></label>
+          <label>Hemlighetsreferens (bara nyckel) <input name="secret_ref" placeholder="env:TERM_ANTHROPIC_… eller file:{{ ai_policy.secret_dir }}/…" value="{{ c.secret_ref if c and c.secret_ref else '' }}"></label>
+          <button>Spara</button>
+        </form>
+        <form method="post" action="/organisationer/{{ o.id }}/ai/testa" class="inline"><button class="secondary">Testa anslutningen</button></form>
+      </details>
+    </td>
   </tr>
   {% endfor %}
 </table>
+<p class="muted small">Claude: varje organisation loggar in hos Anthropic med egna uppgifter, så att förbrukningen hamnar i
+  organisationens egen workspace (med utgiftsgräns) eller eget Anthropic-konto. <b>Federation</b> lagrar ingen nyckel: en
+  kortlivad identitetstoken växlas mot en åtkomsttoken via en federationsregel hos Anthropic. En <b>nyckel</b> anges bara
+  som referens till en hemlighet (miljövariabel eller fil). Ambitionsnivån får vara högst
+  {{ EFFORT_LABELS[ai_policy.max_effort] }} (<code>ai.max_effort</code>).
+  {% if shared_ai %}Organisationer utan egna uppgifter använder den gemensamma nyckeln.{% else %}Organisationer utan egna
+  uppgifter kan inte använda Claude.{% endif %}</p>
 
 <h2>Ny organisation</h2>
 <form method="post" action="/organisationer" class="panel">
@@ -51,6 +80,13 @@
     <td>{{ 'organisationsadministratör' if grant.admin else 'användare' }}</td></tr>{% endfor %}
 </table>
 {% endif %}
+
+<h2>Logg för Claude</h2>
+<table>
+  <tr><th>Tid</th><th>Av</th><th>Organisation</th><th>Ändring</th></tr>
+  {% for e in ai_log %}<tr><td>{{ e['tid'] }}</td><td>{{ e['av'] }}</td><td>{{ e['organisation'] }}</td><td>{{ e['ändring'] }}</td></tr>
+  {% else %}<tr><td colspan="4" class="muted">Inga ändringar.</td></tr>{% endfor %}
+</table>
 
 <h2>Logg</h2>
 <table>

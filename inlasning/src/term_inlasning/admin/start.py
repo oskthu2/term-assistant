@@ -111,6 +111,8 @@ class Start:
         self.tx_client, self.own_projects = tx_client, org_projects
         self.created: Project | None = None
         self.model = MODEL
+        self.effort = "medium"                 # organisationens ambitionsnivå (ai_access)
+        self.claude: dict[str, Any] = {}       # vems Claude-konto anropen gick mot (ai_access.Use)
         self.tools_used: list[str] = []
         self.mcp_server: dict[str, Any] = {}
         self.verified: list[dict] = []
@@ -232,7 +234,8 @@ class Start:
                 "instruction_sha256": hashlib.sha256(self.instruction.encode()).hexdigest(),
                 "terminology_server": self.terminology_server, "mcp_server": self.mcp_server or None,
                 "tools": tools, "verified": self.verified[:50], "source": SOURCE,
-                "taken_in_by": self.author, "taken_in_at": now(), "organization": self.organization.id}
+                "taken_in_by": self.author, "taken_in_at": now(), "organization": self.organization.id,
+                "claude": self.claude or None}
 
     # -- skapa-verktygen -----------------------------------------------------------------------
 
@@ -467,7 +470,7 @@ async def execute(run: Start, history: list[dict], client, command: list[str],
             system = SYSTEM.format(org=run.organization.name, base=run.base, max_concepts=MAX_CONCEPTS)
             runner = client.beta.messages.tool_runner(
                 model=MODEL, max_tokens=20000, system=system, tools=tools, messages=messages,
-                output_config={"effort": "medium"}, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                output_config={"effort": run.effort}, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
                 max_iterations=30)
             final = None
             async for message in runner:

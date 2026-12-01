@@ -11,8 +11,11 @@ MCP – klienten pratar aldrig själv med terminologitjänsten.
     term-mcp-demo --anropa lookup_code '{"system": "...", "code": "M"}'
 
 Terminologitjänst: --tx URL, annars TX_BASE_URL, annars den lokala HAPI-servern
-(http://localhost:8080/fhir). Claude-anrop kräver ANTHROPIC_API_KEY (eller en
-inloggad profil via `ant auth login`).
+(http://localhost:8080/fhir). Claude-anrop kräver ANTHROPIC_API_KEY, en inloggad profil via
+`ant auth login`, eller federation (Workload Identity Federation) via miljövariablerna
+ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_WORKSPACE_ID och
+ANTHROPIC_IDENTITY_TOKEN_FILE – SDK:n växlar och förnyar då token själv, utan lagrad nyckel.
+Ambitionsnivå: TERM_MCP_EFFORT (low, medium, high, xhigh, max; standard medium).
 """
 
 from __future__ import annotations
@@ -28,6 +31,15 @@ from typing import Any, AsyncIterator, Awaitable, Callable, TextIO
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def effort() -> str:
+    """Ambitionsnivån (output_config.effort) från TERM_MCP_EFFORT; okända värden ger medium."""
+    value = os.environ.get("TERM_MCP_EFFORT", "medium").strip().lower()
+    return value if value in EFFORTS else "medium"
+
 
 MODEL = "claude-opus-5-5"
 LOCAL_TX = "http://localhost:8080/fhir"
@@ -166,7 +178,7 @@ class Session:
             system=SYSTEM,
             tools=await self.tools(),
             messages=messages,
-            output_config={"effort": "medium"},
+            output_config={"effort": effort()},
             # Server-side fallback: om modellen avböjer tar en annan modell över i samma anrop.
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",

@@ -986,6 +986,21 @@ def _entity(role: str, display: str, identifier: tuple[str, str] | None = None) 
     return {"role": role, "what": what}
 
 
+def _claude_entity(info: dict) -> list[dict]:
+    """Vems Claude-konto anropet gick mot (organisationens workspace, typ av inloggning) och ambitionsnivån."""
+    c = info.get("claude") or {}
+    if not c:
+        return []
+    parts = []
+    if c.get("anthropic_workspace"):
+        parts.append(f"Anthropic-workspace {c['anthropic_workspace']}")
+    parts.append({"federation": "federation", "nyckel": "organisationens nyckel", "delad": "gemensam nyckel"}
+                 .get(c.get("credential"), c.get("credential") or "okänd inloggning"))
+    if c.get("effort"):
+        parts.append(f"ambitionsnivå {c['effort']}")
+    return [_entity("source", "Claude: " + ", ".join(parts))]
+
+
 def _proposal_provenance(p, targets: list[dict]) -> dict:
     """Ett godkänt förslag i den redaktionella kedjan. AI-förslag har modellen som författare (Device),
     personen som startade som registrerare och underlaget som entity."""
@@ -1019,6 +1034,7 @@ def _proposal_provenance(p, targets: list[dict]) -> dict:
             f"{k} ×{n}" if n > 1 else k for k, n in info["tools"].items())))
     if info.get("request_id"):
         entities.append(_entity("source", "Anrop till Claude", (REQUEST_ID, info["request_id"])))
+    entities += _claude_entity(info)
     kind = {"assistent": " (AI-assistenten)", None: ""}.get(info.get("kind"), " (AI-granskning)") \
         if p.origin == "ai" else ""
     return {
@@ -1050,6 +1066,7 @@ def _start_provenance(origin: dict, targets: list[dict], project_id: str) -> dic
     if origin.get("tools"):
         entities.append(_entity("source", "Verktygsanrop: " + ", ".join(
             f"{k} ×{n}" if n > 1 else k for k, n in origin["tools"].items())))
+    entities += _claude_entity(origin)
     return {
         "resourceType": "Provenance", "id": f"start-{project_id}"[:64],
         "contained": [_device("ai", model, "AI-modell (språkmodell)",

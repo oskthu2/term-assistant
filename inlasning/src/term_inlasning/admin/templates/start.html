@@ -8,8 +8,8 @@
   det. Koder ur befintliga kodsystem kontrolleras mot terminologitjänsten innan projektet skapas; det som inte
   finns kommer inte med och blir en öppen fråga. Projektet granskas och släpps som vanligt, och ursprunget
   blir Provenance i den första releasen. Har du redan ett kalkylark: <a href="/import">läs in det</a>.</p>
-{% if not api_key %}<div class="errors">ANTHROPIC_API_KEY saknas – Claude kan inte svara. Lägg nyckeln som
-  miljövariabel (Codespaces-hemlighet) och starta om verktyget.</div>{% endif %}
+{% if ai_problem %}<div class="errors">{{ ai_problem }}</div>{% endif %}
+<p class="small muted">Ambitionsnivå: <b>{{ {'low': 'låg', 'medium': 'medel', 'high': 'hög', 'xhigh': 'mycket hög', 'max': 'högsta'}[effort] }}</b> – sätts av organisationsadministratören under <a href="/organisation">min organisation</a>.</p>
 {% if not namespaces %}<div class="errors">Din organisation har ingen namnrymd. Be verktygets administratör lägga
   upp en i inställningarna (<code>namespaces[].organization</code>).</div>{% endif %}
 <div class="panel assistant">

@@ -13,6 +13,8 @@
   en organisation (se ``orgs.py``). Namnrymder hör till en organisation; bara den
   organisationens projekt får publicera under namnrymden. ``default_organization`` är den
   organisation som befintliga projekt och namnrymder utan ägare hör till.
+* **Claude** – ambitionsnivå och vilka inloggningsuppgifter till Anthropic som godtas (``ai``); varje
+  organisation har sina egna (``ai_access.py``).
 * **Inloggning och roller** – demo (användarval i sidhuvudet), proxy (en
   betrodd inloggningsproxy sätter användarhuvuden) eller OIDC (verktyget
   loggar in mot organisationens IdP). IdP-grupper/approller kopplas till
@@ -128,6 +130,22 @@ class AuthSettings(BaseModel):
     session_minutes: int = 480
 
 
+class AiPolicy(BaseModel):
+    """Claude i verktyget: ambitionsnivå och varifrån inloggningsuppgifterna får komma (se ``ai_access.py``).
+    Inga hemligheter här – bara sökvägar och regler."""
+
+    default_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    max_effort: Literal["low", "medium", "high", "xhigh", "max"] = Field(
+        "high", description="Högsta ambitionsnivå en organisation får välja")
+    shared_credentials: bool | None = Field(
+        None, description="Får organisationer utan egna inloggningsuppgifter använda den gemensamma nyckeln "
+                          "(ANTHROPIC_API_KEY)? Tomt = ja i demo/test, nej när TERM_PRODUCTION=1.")
+    identity_token_file: str | None = Field(
+        None, description="Standard-identitetstoken för federation, t.ex. ett projicerat Kubernetes-servicekontotoken")
+    identity_token_dir: str = Field("/var/run/secrets", description="Identitetstoken måste ligga under den här katalogen")
+    secret_dir: str = Field("/run/secrets", description="Nyckelfiler (file:-referenser) måste ligga under den här katalogen")
+
+
 class Settings(BaseModel):
     namespaces: list[Namespace] = [
         Namespace(key="exempel", label="Exempel (ändra i settings.json)", base_url="http://example.org/fhir",
@@ -150,6 +168,7 @@ class Settings(BaseModel):
     auth: AuthSettings = AuthSettings()
     default_organization: str = Field("standard", description="Organisationen som projekt och namnrymder utan "
                                                               "angiven ägare hör till")
+    ai: AiPolicy = AiPolicy()
     user_identifier_system: str = Field("urn:term-assistant:anvandare",
                                         description="Identifierarsystem för användarnamn i PractitionerRole, "
                                                     "t.ex. urn:oid:1.2.752.29.4.19 om användarnamnen är HSA-id")

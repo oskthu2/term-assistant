@@ -211,6 +211,58 @@ I demoläget arbetar den som saknar medlemskap för standardorganisationen som
 organisationsadministratör. Projekt och namnrymder som fanns före organisationerna hör till
 standardorganisationen, som skapas automatiskt med namnet från första namnrymdens utgivare.
 
+### Claude per organisation: vem betalar och ambitionsnivå
+
+Varje organisation använder Claude med egna inloggningsuppgifter, så att förbrukningen hamnar i
+organisationens egen Anthropic-workspace (med workspacens utgiftsgräns och hastighetsgränser) eller
+i organisationens eget Anthropic-konto. Det gäller AI-assistenten, projektstarten, AI-granskningen
+och AI-stödet vid inläsning.
+
+| Inloggning | Hur | Lagras i verktyget |
+|---|---|---|
+| **Federation** (rekommenderas) | En kortlivad identitetstoken från driftmiljön växlas mot en åtkomsttoken via en federationsregel hos Anthropic. SDK:n förnyar den själv. | Bara id:n: Anthropic-konto, regel, workspace, ev. servicekonto och sökvägen till identitetstoken |
+| **Nyckel** (reserv) | Nyckeln ligger i en hemlighetshanterare och når verktyget som `env:TERM_ANTHROPIC_…` eller `file:/run/secrets/…` | Bara referensen – nyckeln passerar aldrig webbgränssnittet, loggen eller arbetsytan |
+| **Gemensam** | `ANTHROPIC_API_KEY` för hela verktyget | Används bara om `ai.shared_credentials` tillåter det: ja i demo och test, nej när `TERM_PRODUCTION=1` |
+
+Verktygets administratör lägger upp uppgifterna under **Organisationer → Inloggning till Claude**
+och kan **testa anslutningen** (federation växlar en token, en nyckel läser modellistan – inga
+tokens förbrukas). Organisationsadministratören väljer **ambitionsnivå** (`output_config.effort`:
+låg, medel, hög, mycket hög, högsta) och kan stänga av AI under **min organisation**, inom taket
+`ai.max_effort`. Proveniensen anger för varje AI-bidrag vilken workspace och vilken ambitionsnivå som
+användes. Ändringar loggas i `<arbetsyta>/ai.log.jsonl`; inställningarna ligger i `ai.json`.
+
+**Driftsätta med federation:**
+
+1. Skapa hos Anthropic en workspace per organisation och sätt dess utgiftsgräns och hastighetsgränser.
+   En organisation som vill betala själv gör det i sitt eget Anthropic-konto.
+2. Ge verktyget en identitetstoken per organisation, t.ex. ett projicerat Kubernetes-servicekontotoken
+   per organisation (eget servicekonto, egen fil under `ai.identity_token_dir`) eller en token från
+   organisationens egen IdP.
+3. Registrera identitetsutfärdaren (issuer) hos Anthropic och skapa en federationsregel per organisation
+   som matchar *just den organisationens* identitet, med `oauth_scope: workspace:inference`, rätt
+   servicekonto och organisationens workspace. Regler och utfärdare kan skötas som kod via
+   Anthropics Admin API.
+4. Fyll i regelns id, Anthropic-kontots id, workspacen och identitetstokenens fil under
+   **Organisationer** och testa anslutningen.
+
+Säkerhet:
+
+- Med en egen identitet per organisation är det Anthropic som hindrar att en organisations anrop
+  debiteras en annan – inte bara verktygets kod. Bara verktygets administratör kan ändra uppgifterna,
+  och identitetstoken och nyckelfiler måste ligga under `ai.identity_token_dir` resp. `ai.secret_dir`.
+- Åtkomsttoken delas av alla anrop i processen och förnyas strax innan den går ut. Anthropic godtar
+  som standard en identitetstoken med `jti` bara en gång, så identitetstoken måste ha roterats innan
+  verktyget behöver en ny åtkomsttoken (eller startas om): låt regelns `token_lifetime_seconds` vara
+  minst lika lång som identitetstokenens rotationsintervall.
+- I drift används ingen gemensam nyckel som reserv: en organisation utan egna uppgifter kan inte
+  använda Claude, så ingen annans konto debiteras av misstag. Verktyget varnar vid start om
+  `ANTHROPIC_API_KEY` ligger kvar i miljön.
+
+```json
+"ai": {"default_effort": "medium", "max_effort": "high",
+       "identity_token_dir": "/var/run/secrets/anthropic", "secret_dir": "/run/secrets"}
+```
+
 ### Starta ett projekt från en beskrivning
 
 **Nytt projekt** (`/ny`, kräver `redaktör`) är ett alternativ till att läsa in ett kalkylark.
@@ -424,6 +476,7 @@ src/term_inlasning/
   admin/
     app.py               webbappen (Starlette + Jinja2, serverrenderad)
     orgs.py              organisationer och medlemskap (FHIR Organization, PractitionerRole)
+    ai_access.py         Claude per organisation: federation, nyckelreferens, ambitionsnivå
     start.py             starta ett projekt från en beskrivning (Claude + MCP)
     ops.py               projekt, celler, kolumnändringar, avveckling, releaser
     store.py             arbetsyta på disk (JSON) och ändringslogg

@@ -40,7 +40,7 @@ from ..importer import conceptmap, lifecycle, metadata, supplement
 from ..importer.replacements import RELATIONS
 from ..importer.suggest import MappingProposal
 from ..importer.workbook import read_workbook
-from . import assistant, auth, editorial, ops, orgs
+from . import ai_access, assistant, auth, editorial, ops, orgs
 from . import start as starting
 from .settings import Settings
 from .store import Workspace
@@ -97,15 +97,19 @@ class SecurityMiddleware:
 
 def create_app(workspace: str | Path, registry_path: str | Path | None = None,
                base_url: str = "http://example.org/fhir", tx_client_factory=None, ai_client_factory=None,
-               oidc_transport=None, assistant_client_factory=None, mcp_command: list[str] | None = None) -> Starlette:
+               oidc_transport=None, assistant_client_factory=None, mcp_command: list[str] | None = None,
+               ai_transport=None, ai_token_transport=None) -> Starlette:
     """``tx_client_factory``/``ai_client_factory``/``oidc_transport``/``assistant_client_factory`` gör det möjligt
-    att byta klienter i test; ``mcp_command`` startar MCP-servern (annars TERM_MCP_COMMAND eller term-mcp)."""
+    att byta klienter i test; ``mcp_command`` startar MCP-servern (annars TERM_MCP_COMMAND eller term-mcp).
+    ``ai_transport``/``ai_token_transport`` byter nätverket för Claude per organisation (ai_access) i test."""
     ws = Workspace(workspace)
     auth_cfg = Settings.load(ws.root).auth  # inloggningsläget gäller tills verktyget startas om
-    auth_warnings = auth.check_config(auth_cfg)
+    auth_warnings = auth.check_config(auth_cfg) + auth.check_ai(Settings.load(ws.root).ai)
     roles_store = auth.RoleStore(ws.root)
     boot = Settings.load(ws.root)
     org_store = orgs.OrgStore(ws.root, boot.user_identifier_system)
+    ai = ai_access.AiAccess(ws.root, lambda: Settings.load(ws.root), api_transport=ai_transport,
+                            token_transport=ai_token_transport)
     org_store.ensure_default(boot.default_organization,
                              next((n.publisher for n in boot.namespaces if n.publisher), None) or "Standardorganisationen")
     oidc_client = auth.OidcClient(auth_cfg.oidc, os.environ.get("TERM_OIDC_CLIENT_SECRET"), oidc_transport) \
@@ -210,6 +214,23 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         ws.save(project, author=author(request), action="Ägs av organisationen",
                 detail={"organisation": project.organization})
         return project
+
+    def claude(request: Request, factory=None, asynchronous: bool = True):
+        """Claude för användarens organisation: (klient, ai_access.Use). Organisationens egna inloggnings-
+        uppgifter (federation eller nyckel) och ambitionsnivå; en injicerad testfabrik ersätter bara klienten."""
+        org = identity(request).organization
+        if factory is not None:
+            ai.check(org)
+            return factory(), ai_access.Use(organization=org, effort=ai.effort(org), credential="test")
+        return ai.async_client(org) if asynchronous else ai.sync_client(org)
+
+    def ai_problem(request: Request, factory=None) -> str | None:
+        org = identity(request).organization
+        try:
+            ai.check(org)
+        except ai_access.AiAccessError as exc:
+            return str(exc)
+        return None if factory is not None else ai.status(org)["problem"]
 
     def org_namespace(request: Request, cfg: Settings, key: str | None):
         """En namnrymd som användarens organisation äger – andra organisationers namnrymder kan inte väljas."""
@@ -355,13 +376,14 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
 
     async def organizations_page(request: Request, errors=None, status=200, form=None):
         cfg = settings()
-        rows = [{"org": o, "members": org_store.members(o.id),
+        rows = [{"org": o, "members": org_store.members(o.id), "ai": ai.status(o.id),
                  "namespaces": [n for n in cfg.namespaces if cfg.namespace_owner(n) == o.id],
                  "projects": sum(project_org(p) == o.id for p in ws.projects())}
                 for o in org_store.organizations()]
         return render(request, "organizations.html", status=status, rows=rows, errors=errors or [], form=form or {},
                       log=org_store.log(), default_org=cfg.default_organization, mapping=cfg.auth.organization_mapping,
-                      ORG_ROLES=orgs.ORG_ROLES, WORK_ROLES=orgs.WORK_ROLES)
+                      ai_policy=cfg.ai, shared_ai=ai.shared_allowed(), ai_log=ai.store.log(),
+                      ORG_ROLES=orgs.ORG_ROLES, WORK_ROLES=orgs.WORK_ROLES, EFFORT_LABELS=ai_access.EFFORT_LABELS)
 
     async def organizations_save(request: Request):
         form = dict(await request.form())
@@ -402,6 +424,8 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         return render(request, "organization.html", status=status, the_org=org, rows=org_rows(org.id),
                       namespaces=cfg.namespaces_for(org.id), errors=errors or [], log=org_store.log(org.id),
                       projects=[p for p in ws.projects() if project_org(p) == org.id],
+                      ai=ai.status(org.id), ai_policy=cfg.ai, EFFORTS=ai_access.EFFORTS,
+                      EFFORT_LABELS=ai_access.EFFORT_LABELS,
                       ORG_ROLES=orgs.ORG_ROLES, WORK_ROLES=orgs.WORK_ROLES, user_system=cfg.user_identifier_system)
 
     async def organization_member(request: Request):
@@ -430,6 +454,61 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         except orgs.OrgError as exc:
             return redirect(back, str(exc))
         return redirect(back, f"Medlemskapet för {username} är sparat.")
+
+    # -- Claude per organisation -----------------------------------------------------------------
+
+    async def organization_ai(request: Request):
+        """Organisationsadministratören: AI på eller av och ambitionsnivå (inom verktygets tak)."""
+        ident = identity(request)
+        if not ident.org_admin or ident.organization is None:
+            return render(request, "forbidden.html", status=403, needed="läsare", reason="organisationsadministratör")
+        form = await request.form()
+        policy = settings().ai
+        effort = form.get("effort") or None
+        if effort is not None and (effort not in ai_access.EFFORTS
+                                   or ai_access.EFFORTS.index(effort) > ai_access.EFFORTS.index(policy.max_effort)):
+            return redirect("/organisation", f"Ambitionsnivån får vara högst {ai_access.EFFORT_LABELS[policy.max_effort]}.")
+        current = ai.store.get(ident.organization)
+        updated = current.model_copy(update={"enabled": bool(form.get("enabled")), "effort": effort})
+        ai.store.save(ident.organization, updated, by=author(request), what="ambitionsnivå och på/av")
+        return redirect("/organisation", "AI-inställningarna är sparade.")
+
+    async def organizations_ai(request: Request):
+        """Verktygets administratör: organisationens inloggningsuppgifter till Claude. Bara id:n och
+        hemlighetsreferenser sparas – aldrig en nyckel."""
+        oid = request.path_params["oid"]
+        if org_store.organization(oid) is None:
+            return not_found(request, "Organisationen")
+        form = dict(await request.form())
+        kind = form.get("type") or "ingen"
+        current = ai.store.get(oid)
+        if kind == "ingen":
+            ai.store.save(oid, current.model_copy(update={"credential": None}), by=author(request),
+                          what="inloggningsuppgifter borttagna")
+            return redirect("/organisationer", f"{oid} har inga egna inloggningsuppgifter till Claude.")
+        if kind not in ("federation", "nyckel"):
+            return redirect("/organisationer", "Okänd typ av inloggning.")
+        fields = ("anthropic_organization_id", "federation_rule_id", "workspace_id", "service_account_id",
+                  "identity_token_file", "secret_ref")
+        credential = ai_access.Credential(type=kind, **{f: (form.get(f) or "").strip() or None for f in fields})
+        problems = ai_access.validate(credential, settings().ai)
+        if problems:
+            return redirect("/organisationer", f"{oid}: " + " ".join(problems))
+        ai.store.save(oid, current.model_copy(update={"credential": credential}), by=author(request),
+                      what=f"inloggning: {kind}")
+        return redirect("/organisationer", f"Inloggningsuppgifterna för {oid} är sparade. Testa anslutningen.")
+
+    async def organizations_ai_test(request: Request):
+        oid = request.path_params["oid"]
+        if org_store.organization(oid) is None:
+            return not_found(request, "Organisationen")
+        try:
+            result = await asyncio.to_thread(ai.test_connection, oid)
+        except ai_access.AiAccessError as exc:
+            result = f"{oid}: {exc}"
+        except Exception as exc:  # noqa: BLE001 – federationsfel, nätverk, ogiltig nyckel
+            result = f"{oid}: anslutningen misslyckades ({type(exc).__name__}: {exc})"
+        return redirect("/organisationer", result)
 
     async def organization_bundle(request: Request):
         ident = identity(request)
@@ -495,9 +574,9 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
                 from ..importer.ai import refine_with_claude
                 by_name = {s.name: s for s in sheets}
                 try:
+                    client, use = claude(request, ai_client_factory, asynchronous=False)
                     plan.proposals = [refine_with_claude(p, by_name[p.template.source.sheet], reg,
-                                                         p.template.codesystem,
-                                                         client=ai_client_factory() if ai_client_factory else None)
+                                                         p.template.codesystem, client=client, effort=use.effort)
                                       for p in plan.proposals]
                     plan.assessment.tips.append("Förslagen är granskade av Claude (se motiveringarna).")
                 except Exception as exc:  # saknad nyckel, nätverk …
@@ -812,9 +891,12 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         if project is None or sheet not in data:
             return not_found(request)
         try:
-            client = ai_client_factory() if ai_client_factory else None
-            made = editorial.ai_review(ws, project, data, sheet, author(request), client=client)
-        except Exception as exc:  # saknade nycklar, nätverk, vägran …
+            client, use = claude(request, ai_client_factory, asynchronous=False)
+            made = editorial.ai_review(ws, project, data, sheet, author(request), client=client, effort=use.effort,
+                                       claude=use.provenance())
+        except ai_access.AiAccessError as exc:
+            return redirect(sheet_url(project, sheet), f"AI-granskningen kan inte köras: {exc}")
+        except Exception as exc:  # nätverk, vägran …
             msg = "; ".join(exc.messages) if isinstance(exc, ops.OpError) else f"{type(exc).__name__}: {exc}"
             return redirect(sheet_url(project, sheet), f"AI-granskningen misslyckades: {msg}")
         return redirect(f"/p/{project.id}/proposals", f"AI-granskningen gav {len(made)} förslag att granska.")
@@ -830,8 +912,8 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         history = conversations.get(project.id, author(request))
         return render(request, "assistant.html", project=project, data=data,
                       examples=assistant.EXAMPLES.get(project.template.kind, []),
-                      followup=bool(history), api_key=bool(os.environ.get("ANTHROPIC_API_KEY"))
-                      or assistant_client_factory is not None)
+                      followup=bool(history), ai_problem=ai_problem(request, assistant_client_factory),
+                      effort=ai.effort(identity(request).organization))
 
     async def assistant_ask(request: Request):
         project, data = load(request.path_params["pid"])
@@ -860,15 +942,14 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
 
         async def work():
             try:
-                if assistant_client_factory is not None:
-                    client = assistant_client_factory()
-                else:
-                    from anthropic import AsyncAnthropic
-                    client = AsyncAnthropic()
+                client, use = claude(request, assistant_client_factory)
                 job = assistant.Run(ws, project, data, user, instruction, tx_client)
+                job.effort, job.claude = use.effort, use.provenance()
                 messages = await assistant.execute(job, conversations.get(project.id, user), client,
                                                    assistant.mcp_command(mcp_command), on_event)
                 conversations.set(project.id, user, messages)
+            except ai_access.AiAccessError as exc:
+                events.put_nowait({"type": "error", "text": str(exc)})
             except ImportError:
                 events.put_nowait({"type": "error", "text": "AI-assistenten kräver paketen anthropic och mcp: "
                                    "pip install 'term-inlasning[assistent]'."})
@@ -894,13 +975,11 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
 
     starts = assistant.Conversations()
 
-    def has_claude() -> bool:
-        return bool(os.environ.get("ANTHROPIC_API_KEY")) or assistant_client_factory is not None
-
     async def start_page(request: Request):
         ident = identity(request)
         return render(request, "start.html", namespaces=settings().namespaces_for(ident.organization),
-                      examples=starting.EXAMPLES, followup=bool(starts.get("ny", author(request))), api_key=has_claude())
+                      examples=starting.EXAMPLES, followup=bool(starts.get("ny", author(request))),
+                      ai_problem=ai_problem(request, assistant_client_factory), effort=ai.effort(ident.organization))
 
     async def start_ask(request: Request):
         ident = identity(request)
@@ -939,17 +1018,16 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
 
         async def work():
             try:
-                if assistant_client_factory is not None:
-                    client = assistant_client_factory()
-                else:
-                    from anthropic import AsyncAnthropic
-                    client = AsyncAnthropic()
+                client, use = claude(request, assistant_client_factory)
+                run.effort, run.claude = use.effort, use.provenance()
                 messages = await starting.execute(run, starts.get("ny", user), client,
                                                   assistant.mcp_command(mcp_command), on_event)
                 if run.created is not None:
                     starts.reset("ny", user)          # nästa beskrivning börjar om
                 else:
                     starts.set("ny", user, messages)  # Claude ställde en fråga eller pekade på något befintligt
+            except ai_access.AiAccessError as exc:
+                events.put_nowait({"type": "error", "text": str(exc)})
             except ImportError:
                 events.put_nowait({"type": "error", "text": "Kräver paketen anthropic och mcp: "
                                    "pip install 'term-inlasning[assistent]'."})
@@ -1500,6 +1578,9 @@ def create_app(workspace: str | Path, registry_path: str | Path | None = None,
         Route("/organisationer", need("administratör", organizations_save), methods=["POST"]),
         Route("/organisationer/bundle.json", need("administratör", organizations_bundle)),
         Route("/organisationer/{oid}/medlem", need("administratör", organizations_member), methods=["POST"]),
+        Route("/organisationer/{oid}/ai", need("administratör", organizations_ai), methods=["POST"]),
+        Route("/organisationer/{oid}/ai/testa", need("administratör", organizations_ai_test), methods=["POST"]),
+        Route("/organisation/ai", member(organization_ai), methods=["POST"]),
         Route("/organisation", member(organization_page), methods=["GET"]),
         Route("/organisation/medlem", member(organization_member), methods=["POST"]),
         Route("/organisation/bundle.json", member(organization_bundle)),

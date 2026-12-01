@@ -21,8 +21,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["anthropic>=2.1"]
-assistent = ["anthropic[mcp]>=2.1", "markdown>=3.5"]   # AI-assistenten i projektet (MCP-servern installeras separat)
+ai = ["anthropic>=2.14"]                              # federation (WorkloadIdentityCredentials) testad med 2.14–2.15
+assistent = ["anthropic[mcp]>=2.14", "markdown>=3.5"]   # AI-assistenten i projektet (MCP-servern installeras separat)
 pdf = ["pdfplumber>=0.11"]
 dev = ["pytest>=8", "reportlab>=4"]
 
